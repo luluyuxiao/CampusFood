@@ -1,0 +1,5 @@
+results/
+accounts.csv
+*.jtl
+jmeter.log
+__pycache__/

@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+*.log
+*.pid
+backend/target/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+test-results/
+playwright-report/
+perf/results/
+__pycache__/

@@ -1,0 +1,77 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+spring:
+  application:
+    name: campusfood
+  datasource:
+    url: ${DB_URL:jdbc:mysql://localhost:13306/campusfood?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&characterEncoding=UTF-8}
+    username: ${DB_USERNAME:campusfood}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:16}
+      connection-timeout: 2500
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:16379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      connect-timeout: 500ms
+      timeout: 650ms
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:25672}
+    username: ${RABBITMQ_USERNAME:campusfood}
+    password: ${RABBITMQ_PASSWORD:}
+    connection-timeout: 2s
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        concurrency: 2
+        max-concurrency: 4
+        prefetch: 12
+        default-requeue-rejected: false
+  jackson:
+    time-zone: UTC
+  task:
+    scheduling:
+      pool:
+        size: 6
+    execution:
+      shutdown:
+        await-termination: true
+        await-termination-period: 5s
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true
+    arg-name-based-constructor-auto-mapping: true
+    default-statement-timeout: 5
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: never
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+campusfood:
+  auth:
+    secret: ${JWT_SECRET:}
+    ttl: ${AUTH_TTL:PT2H}
+  cache:
+    enabled: ${CATALOG_CACHE_ENABLED:true}
+  demo:
+    enabled: ${DEMO_ENABLED:false}
+    admin-password: ${DEMO_ADMIN_PASSWORD:}

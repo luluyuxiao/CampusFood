@@ -1,0 +1,112 @@
+package com.campusfood.messaging;
+
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+@Mapper
+public interface OutboxMapper {
+    @Insert("""
+            INSERT INTO message_outbox (id, business_id, merchant_id, event_type, payload)
+            VALUES (#{id}, #{event.businessId}, #{event.merchantId}, #{event.type}, #{payload})
+            """)
+    void insert(@Param("id") String id, @Param("event") Events event, @Param("payload") String payload);
+
+    @Select("""
+            SELECT id, payload, attempts
+            FROM message_outbox
+            WHERE status IN ('PENDING', 'SENDING') AND next_attempt_at <= UTC_TIMESTAMP(6)
+            ORDER BY next_attempt_at, id
+            LIMIT 1 FOR UPDATE SKIP LOCKED
+            """)
+    Job lockNextDue();
+
+    @Update("""
+            UPDATE message_outbox SET status = 'SENDING', attempts = attempts + 1,
+                next_attempt_at = UTC_TIMESTAMP(6) + INTERVAL 30 SECOND, lease_token = #{token}
+            WHERE id = #{id}
+            """)
+    void leased(@Param("id") String id, @Param("token") String token);
+
+    @Update("""
+            UPDATE message_outbox SET status = 'SENT', last_error = NULL, lease_token = NULL
+            WHERE id = #{id} AND status = 'SENDING' AND lease_token = #{token}
+            """)
+    int sent(@Param("id") String id, @Param("token") String token);
+
+    @Update("""
+            UPDATE message_outbox SET status = #{status}, lease_token = NULL,
+                next_attempt_at = TIMESTAMPADD(SECOND, #{delay}, UTC_TIMESTAMP(6)), last_error = #{error}
+            WHERE id = #{id} AND status = 'SENDING' AND lease_token = #{token}
+            """)
+    int failed(@Param("id") String id, @Param("token") String token, @Param("status") OutboxStatus status,
+               @Param("delay") long delay, @Param("error") String error);
+
+    @Select("""
+            <script>
+            SELECT id, business_id, event_type, status, attempts, next_attempt_at, created_at, last_error
+            FROM message_outbox
+            WHERE merchant_id = #{merchantId}
+            <if test="status != null">AND status = #{status}</if>
+            ORDER BY created_at DESC, id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<Entry> list(@Param("merchantId") long merchantId, @Param("status") OutboxStatus status,
+                     @Param("limit") int limit);
+
+    @Update("""
+            UPDATE message_outbox SET status = 'PENDING', attempts = 0, lease_token = NULL,
+                next_attempt_at = UTC_TIMESTAMP(6)
+            WHERE id = #{id} AND merchant_id = #{merchantId} AND status = 'DEAD'
+            """)
+    int retry(@Param("id") String id, @Param("merchantId") long merchantId);
+
+    @Insert("""
+            INSERT INTO message_dead_letter (id, event_id, business_id, merchant_id, event_type, payload, attempts, last_error)
+            VALUES (#{generation}, #{event.id}, #{event.businessId}, #{event.merchantId}, #{event.type}, #{payload},
+                #{attempts}, '消费未完成，已进入死信处理')
+            ON DUPLICATE KEY UPDATE id = message_dead_letter.id
+            """)
+    void recordDead(@Param("generation") String generation, @Param("event") Events event,
+                    @Param("payload") String payload, @Param("attempts") int attempts);
+
+    @Select("""
+            SELECT id, business_id, event_type, 'DEAD' AS status, attempts, created_at AS next_attempt_at,
+                created_at, last_error
+            FROM message_dead_letter
+            WHERE merchant_id = #{merchantId} AND replayed_at IS NULL
+            ORDER BY created_at DESC, id DESC LIMIT #{limit}
+            """)
+    List<Entry> deadEntries(@Param("merchantId") long merchantId, @Param("limit") int limit);
+
+    @Select("""
+            SELECT id FROM message_dead_letter
+            WHERE id = #{id} AND merchant_id = #{merchantId} AND replayed_at IS NULL
+            FOR UPDATE
+            """)
+    String lockDead(@Param("id") String id, @Param("merchantId") long merchantId);
+
+    @Insert("""
+            INSERT INTO message_outbox (id, business_id, merchant_id, event_type, payload)
+            SELECT #{jobId}, business_id, merchant_id, event_type, payload FROM message_dead_letter
+            WHERE id = #{id} AND merchant_id = #{merchantId}
+            """)
+    void replayDead(@Param("id") String id, @Param("merchantId") long merchantId, @Param("jobId") String jobId);
+
+    @Update("""
+            UPDATE message_dead_letter SET replayed_at = UTC_TIMESTAMP(6), replay_outbox_id = #{jobId}
+            WHERE id = #{id} AND merchant_id = #{merchantId}
+            """)
+    void markReplayed(@Param("id") String id, @Param("merchantId") long merchantId, @Param("jobId") String jobId);
+
+    record Job(String id, String payload, int attempts) {}
+
+    record Entry(String id, long businessId, EventType eventType, OutboxStatus status, int attempts,
+                 LocalDateTime nextAttemptAt, LocalDateTime createdAt, String lastError) {}
+}
