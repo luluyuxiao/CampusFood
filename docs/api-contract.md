@@ -91,7 +91,19 @@ CartItem 为 {type,productId,name,imageUrl,price,quantity,stock,available,lineTo
 | GET /admin/outbox | ?status=&limit= | [{id,businessId,eventType,status,attempts,nextAttemptAt,createdAt,lastError}] |
 | POST /admin/outbox/{id}/retry | 重试当前商家已失败消息 | null |
 
-Activity 为 {id,merchantId,title,totalStock,stock,amount,threshold,startAt,endAt,validUntil}。旧申请保留 PENDING、SUCCEEDED、FAILED 历史状态。新申请在限流范围内重试返回同一用户券。429 为 COUPON_RATE_LIMITED，409 区分 COUPON_SOLD_OUT、COUPON_NOT_STARTED 和 COUPON_ENDED。用户券状态 AVAILABLE、LOCKED、USED，过期展示 EXPIRED。
+Activity 为 {id,merchantId,title,totalStock,stock,amount,threshold,startAt,endAt,validUntil}。旧申请保留 PENDING、SUCCEEDED、FAILED 历史状态。新申请同步返回用户券。用户券状态 AVAILABLE、LOCKED、USED，过期展示 EXPIRED。
+
+领取先校验用户窗口，再校验活动共享窗口。已领用户通过限流后重试，即使售罄或活动结束，仍返回 200、相同券 ID 和当前状态。响应丢失时也可直接查询 `GET /coupons/mine`。客户端收到 429 后应等待再试，避免连续点击。
+
+| HTTP | code | 提示或含义 |
+|---|---|---|
+| 429 | `COUPON_RATE_LIMITED` | 领取过于频繁，请稍后重试。 |
+| 429 | `COUPON_ACTIVITY_RATE_LIMITED` | 当前活动参与人数较多，请稍后重试。 |
+| 409 | `COUPON_SOLD_OUT` | 本人未领，数据库确认优惠券已领完 |
+| 409 | `COUPON_NOT_STARTED`、`COUPON_ENDED`、`COUPON_ACTIVITY_CHANGED` | 尚未开始、已结束或活动状态有变 |
+| 503 | `COUPON_TEMPORARILY_UNAVAILABLE` | 限流脚本执行异常，领券服务暂不可用 |
+
+售罄标记只影响查询路径。标记读写异常不单独返回 503。活动库存仅允许商家在开始前调整，调整成功提交后清理标记。[键与计数规则](06-coupon-seckill.md)
 
 取餐凭据默认有效 120 秒。错误码、已换领的码或外店码返回 404 PICKUP_CODE_INVALID，过期返回 409 PICKUP_CODE_EXPIRED。已核销的同一码在本店重扫返回原核销时间和 alreadyPickedUp=true，缺少凭据的 COMPLETE 返回 400 PICKUP_CODE_REQUIRED。
 

@@ -9,3 +9,5 @@
 - `docs/` 保存模块技术文档、业务验收和已执行验证的记录。接口与对象边界见 [接口约定](../docs/api-contract.md)。
 - V5 `inventory_movement` 为菜品和套餐记录库存余额与变动。订单及菜单服务复用 `order/mapper/InventoryMapper` 写流水。`catalog/controller/CatalogAdminController` 和 `frontend/src/components/StockMovements.vue` 供商家按商品查询。`frontend/scripts/test-stock-ledger.mjs` 通过真实浏览器验收结算重试与库存明细。
 - [菜单缓存和订单库存流水的本机 JMeter 实验](../docs/15-design-ab-benchmark.md)记录逐轮前后对照。对应的本地 JTL、数据库快照、对照源码和证据索引保存在 `perf/results/design-ab-20261213/`。
+- `coupon/service/CouponRateLimiter` 复用单键 Lua 实现用户与活动窗口。`CouponSoldOutMarker` 处理提交后标记与失效，`CouponMapper.claimState` 只读判断重试和库存。[领券设计](../docs/06-coupon-seckill.md)说明事务与降级边界。
+- `perf/compare_coupon_limits.py` 交叉执行领券对照，`perf/report_coupon.py` 从 JTL、SQL 和连接池采样生成[领券实验表](../docs/16-coupon-benchmark.md)与[逐轮 CSV](../docs/16-coupon-runs.csv)。本机原始记录在 `perf/results/coupon-opt-20261213/`。

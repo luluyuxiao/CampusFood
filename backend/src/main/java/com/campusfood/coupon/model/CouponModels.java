@@ -14,7 +14,7 @@ public final class CouponModels {
                    LocalDateTime acceptedAt) {}
 
     public record OwnedCoupon(long id, long activityId, String title, BigDecimal amount, BigDecimal threshold,
-                       UserCouponStatus status, LocalDateTime validUntil) {}
+                              UserCouponStatus status, LocalDateTime validUntil, int remainingStock) {}
 
     public static final class NewActivity {
         private Long id;

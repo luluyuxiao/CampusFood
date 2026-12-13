@@ -1,4 +1,5 @@
--- 每个活动与用户使用独立的滑动窗口。UUID 让同一毫秒的请求各占一个位置。
+-- 两级限流分别调用此单键脚本。按 Redis 时间保留 (millis - window, millis] 内的请求。
+-- 每次放行写入独立 UUID 并刷新 TTL，被拒请求既不加计数也不续期。
 local window = tonumber(ARGV[1])
 local limit = tonumber(ARGV[2])
 local now = redis.call('TIME')

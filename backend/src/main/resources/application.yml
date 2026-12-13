@@ -55,6 +55,11 @@ campusfood:
   coupon:
     rate-window-ms: ${COUPON_RATE_WINDOW_MS:10000}
     rate-max-requests: ${COUPON_RATE_MAX_REQUESTS:5}
+    activity-rate-enabled: ${COUPON_ACTIVITY_RATE_ENABLED:true}
+    activity-rate-window-ms: ${COUPON_ACTIVITY_RATE_WINDOW_MS:1000}
+    activity-rate-max-requests: ${COUPON_ACTIVITY_RATE_MAX_REQUESTS:200}
+    sold-out-enabled: ${COUPON_SOLD_OUT_ENABLED:true}
+    sold-out-ttl-seconds: ${COUPON_SOLD_OUT_TTL_SECONDS:30}
   auth:
     secret: ${JWT_SECRET:}
     ttl: ${AUTH_TTL:PT2H}

@@ -81,6 +81,33 @@ def create_product(api, token, label, stock):
     return product["id"]
 
 
+def register(api, batch, index):
+    return api.request("POST", "/auth/register", {
+        "username": f"perf_{batch}_{index}",
+        "password": uuid.uuid4().hex,
+        "displayName": f"压测用户 {index}",
+    })
+
+
+def prepare_accounts(args):
+    """Prepare one single-use student per sample before the coupon matrix runs."""
+    api = Api(args.base)
+    args.output.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = args.output / "accounts.csv"
+    batch = uuid.uuid4().hex[:12]
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                   "w", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(("token", "requestKey", "userId"))
+        with ThreadPoolExecutor(max_workers=args.parallel) as executor:
+            for start in range(0, args.accounts, 500):
+                stop = min(start + 500, args.accounts)
+                for session in executor.map(lambda i: register(api, batch, i), range(start, stop)):
+                    writer.writerow((session["accessToken"], str(uuid.uuid4()), session["user"]["id"]))
+                file.flush()
+                print(f"Registered {stop}/{args.accounts} students", flush=True)
+
+
 def prepare(args, *, coupon_reference_time=None):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -115,11 +142,7 @@ def prepare(args, *, coupon_reference_time=None):
             product_id = create_product(api, token, batch, stock)
 
     def buyer(index):
-        session = api.request("POST", "/auth/register", {
-            "username": f"perf_{batch}_{index}",
-            "password": uuid.uuid4().hex,
-            "displayName": f"压测用户 {index}",
-        })
+        session = register(api, batch, index)
         token = session["accessToken"]
         if args.scenario == "order":
             api.request("PUT", "/cart/items", {
@@ -215,6 +238,12 @@ def positive(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True)
+    pool = commands.add_parser("accounts", help="Prepare isolated students for the coupon experiment")
+    pool.add_argument("--base", required=True)
+    pool.add_argument("--accounts", type=positive, required=True)
+    pool.add_argument("--parallel", type=positive, default=8)
+    pool.add_argument("--output", type=Path, required=True)
+    pool.set_defaults(action=prepare_accounts)
     start = commands.add_parser("prepare")
     start.add_argument("--scenario", required=True, choices=("products", "coupon", "order"))
     start.add_argument("--base", default="http://127.0.0.1:8080")

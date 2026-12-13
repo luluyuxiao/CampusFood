@@ -62,15 +62,24 @@ public interface CouponMapper {
             """)
     int takeStock(@Param("activityId") long activityId, @Param("userId") long userId);
 
-    @Select("""
-            SELECT CASE WHEN m.enabled = FALSE THEN 'INACTIVE'
+    String ELIGIBILITY = """
+                        WHEN m.enabled = FALSE THEN 'INACTIVE'
                         WHEN NOT EXISTS (SELECT 1 FROM `user` WHERE id = #{userId} AND enabled = TRUE) THEN 'USER_DISABLED'
                         WHEN UTC_TIMESTAMP(6) < a.start_at THEN 'NOT_STARTED'
                         WHEN UTC_TIMESTAMP(6) >= a.end_at THEN 'ENDED'
-                        WHEN a.stock = 0 THEN 'SOLD_OUT' ELSE 'CHANGED' END
+                        WHEN a.stock = 0 THEN 'SOLD_OUT' ELSE 'AVAILABLE' END
             FROM coupon_activity a JOIN merchant m ON m.id = a.merchant_id WHERE a.id = #{activityId}
-            """)
+            """;
+
+    @Select("SELECT CASE " + ELIGIBILITY)
     String rejectionReason(@Param("activityId") long activityId, @Param("userId") long userId);
+
+    // 在同一个快照中优先判断本人持券，避免两次查询之间恰好发完最后一张。
+    @Select("""
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM user_coupon
+                        WHERE activity_id = #{activityId} AND user_id = #{userId}) THEN 'OWNED'
+            """ + ELIGIBILITY)
+    String claimState(@Param("activityId") long activityId, @Param("userId") long userId);
 
     @Insert("""
             INSERT INTO user_coupon (activity_id, user_id, status, valid_until)
@@ -81,7 +90,7 @@ public interface CouponMapper {
     String OWNED_COUPONS = """
             SELECT u.id, u.activity_id, a.title, a.amount, a.min_amount AS threshold,
                    CASE WHEN u.status = 'AVAILABLE' AND u.valid_until <= UTC_TIMESTAMP(6)
-                        THEN 'EXPIRED' ELSE u.status END AS status, u.valid_until
+                        THEN 'EXPIRED' ELSE u.status END AS status, u.valid_until, a.stock AS remaining_stock
             FROM user_coupon u JOIN coupon_activity a ON u.activity_id = a.id WHERE u.user_id = #{userId}
             """;
 

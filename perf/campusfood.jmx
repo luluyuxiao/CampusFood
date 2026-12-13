@@ -74,7 +74,9 @@ try {
         (scenario == 'coupon' && code == 'COUPON_SOLD_OUT') ||
         (scenario == 'order' && code == 'STOCK_INSUFFICIENT')
     )
-    prev.setSuccessful(accepted || soldOut)
+    boolean rateLimited = scenario == 'coupon' && http == '429' &&
+        code in ['COUPON_RATE_LIMITED', 'COUPON_ACTIVITY_RATE_LIMITED']
+    prev.setSuccessful(accepted || soldOut || rateLimited)
 } catch (Exception ignored) {
     prev.setSuccessful(false)
 }

@@ -19,10 +19,12 @@ import java.util.List;
 public class CouponManagement {
     private final CouponMapper mapper;
     private final Clock clock;
+    private final CouponSoldOutMarker soldOut;
 
-    CouponManagement(CouponMapper mapper, Clock clock) {
+    CouponManagement(CouponMapper mapper, Clock clock, CouponSoldOutMarker soldOut) {
         this.mapper = mapper;
         this.clock = clock;
+        this.soldOut = soldOut;
     }
 
     @Transactional(readOnly = true)
@@ -53,6 +55,7 @@ public class CouponManagement {
         if (mapper.adjustBeforeStart(id, delta) == 0) {
             throw DomainException.conflict("COUPON_STOCK_NOT_ADJUSTABLE", "仅可在活动开始前调整库存，且总库存须在 1 至 100 万之间");
         }
+        soldOut.clear(id);
         CouponModels.Activity activity = owned(merchantId, id);
         return CouponViews.Activity.from(activity);
     }

@@ -29,7 +29,7 @@ flowchart LR
 | auth | `AuthController`、`AuthWebConfig`、`EmployeeController` | MySQL 账号、BCrypt、JWT、Redis 会话 |
 | catalog | `CatalogController`、`CatalogAdminController` | MySQL 菜单、Redis 元数据、Redisson 回填锁 |
 | order | `OrderController`、`OrderService`、`OrderExpiryScanner` | MySQL 状态、订单快照、库存条件更新、一次性取餐核销 |
-| coupon | `CouponController`、`CouponAdminController`、`CouponRateLimiter` | 用户与活动滑动窗口、MySQL 同步扣库存及发券 |
+| coupon | `CouponController`、`CouponAdminController`、`CouponRateLimiter`、`CouponSoldOutMarker` | 用户及活动两级滑动窗口、售罄只读校验、MySQL 同步扣库存及发券 |
 | messaging | `OutboxService`、`OutboxRelay`、`MessageConsumers` | 事务 Outbox、定时消息、消费重试与失败重放 |
 | websocket | `SocketConfig`、`OrderSocket` | Redis Pub/Sub 和单实例本地连接表 |
 
@@ -48,7 +48,7 @@ com.campusfood.order
 访问模式与技术取舍：
 
 - MySQL 内事务适用于订单、库存、优惠券和 Outbox 同库变更。服务拆分会把该路径变成跨组件补偿协议，也增加演示部署的运维面。
-- Redis 用于菜单读取、会话、领券频率限制和跨实例通知。菜单在 Redis 故障时回源，领券限流服务故障时返回 503。
+- Redis 用于菜单读取、会话、领券限流、短期售罄提示和跨实例通知。菜单读取和售罄标记读取异常时回源 MySQL，领券限流服务故障时返回 503。
 - RocketMQ 将待支付订单的截止检查投递到定时主题，将状态事件投递到普通主题。数据库逾期扫描和消息消费者调用同一关单服务。
 - 订单反复读取都由 REST 支持。WebSocket 减少客户端主动轮询频率。
 - Application 表列、Redis 键、MQ 名称或事件结构改变时，应协调迁移与消息排空。当前 Compose 为单节点中间件演示部署。

@@ -4,6 +4,66 @@
 
 使用 JMeter 5.6.3、Java 21 和 Python 3。应用和中间件启动后，在隔离的演示数据库运行。领券和下单会创建实际账号、券或库存测试数据。每次写入压测使用新目录和独立活动或菜品。
 
+## 活动限流和售罄标记的交叉实验
+
+[实验报告](../docs/16-coupon-benchmark.md)和[每轮统计](../docs/16-coupon-runs.csv)区分发券、售罄、两种限流及技术错误。以下是从新隔离环境复现的命令。需要 Docker Compose、Java 21、Maven、JMeter 5.6.3 和 Python 3。请在项目根目录的新终端执行，保证 34127、37127、19211–19216 未占用。压测只启动 MySQL、Redis 和六个同一 JAR 的本地进程，禁用订单消息任务和监听器。
+
+```sh
+work=$(mktemp -d)
+project="campusfood-coupon-$(date +%s)"
+out="$PWD/perf/results/$project"
+mkdir -p "$work/scripts" "$out"
+cp scripts/init-dev-env.sh "$work/scripts/"
+sh "$work/scripts/init-dev-env.sh"
+set -a
+. "$work/.env"
+set +a
+export MYSQL_PORT=34127 REDIS_PORT=37127 DB_POOL_SIZE=16 AUTH_TTL=PT4H
+export DB_URL="jdbc:mysql://127.0.0.1:$MYSQL_PORT/campusfood?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&characterEncoding=UTF-8"
+export PERF_ADMIN_USERNAME=admin PERF_ADMIN_PASSWORD="$DEMO_ADMIN_PASSWORD"
+export no_proxy=127.0.0.1,localhost NO_PROXY=127.0.0.1,localhost
+docker compose -p "$project" --env-file "$work/.env" up -d --wait mysql redis
+mvn -f backend/pom.xml -DskipTests package
+
+start_coupon_server() {
+  java -Xms256m -Xmx768m -Duser.timezone=UTC -jar backend/target/campusfood.jar \
+    --server.address=127.0.0.1 --server.port="$1" \
+    --campusfood.messaging.jobs-enabled=false --campusfood.messaging.listeners-enabled=false \
+    --campusfood.cache.retry-ms=3600000 --campusfood.order.expiry-scan-ms=3600000 \
+    --campusfood.coupon.activity-rate-enabled="$2" --campusfood.coupon.sold-out-enabled="$3" \
+    --campusfood.coupon.activity-rate-max-requests="$4" > "$work/$1.log" 2>&1 &
+  echo "$!" >> "$work/pids"
+  curl --retry 60 --retry-all-errors --retry-delay 1 -fsS "http://127.0.0.1:$1/actuator/health"
+}
+
+start_coupon_server 19211 false false 200
+start_coupon_server 19212 true  false 200
+start_coupon_server 19213 false true  200
+start_coupon_server 19214 true  true  200
+start_coupon_server 19215 true  true  100
+start_coupon_server 19216 true  true  300
+```
+
+确认六个服务都返回 `UP` 后，在同一终端准备学生并运行。每位学生通过注册接口获得真实会话。注册、发布活动和预先领完库存都不计入 JMeter 样本。账号表含短期令牌，只保存在私有临时目录。
+
+```sh
+python3 perf/fixtures.py accounts --base http://127.0.0.1:19211 \
+  --accounts 22000 --parallel 10 --output "$work/traffic"
+python3 perf/compare_coupon_limits.py --project "$project" \
+  --accounts "$work/traffic/accounts.csv" --output "$out"
+python3 perf/report_coupon.py "$out" --csv "$out/runs.csv" --report "$out/report.md"
+```
+
+- A 仅用户限流，B 增加活动限流，C 增加售罄标记，D 同时开启。前三类负载依次按 ABCD、BDAC、DCBA 交叉；阈值场景固定启用标记，对照 C 无活动限流、E 每秒 100、D 每秒 200、F 每秒 300。
+- 六次预热各 48 人，正式 72 轮共 20,976 人。正常场景 48 人在 1 秒内启动抢 24 张。高竞争场景 100、200、500 人抢 50 张。预售罄场景每轮先用另一人领完 1 张，等待 1.1 秒后，400 人在 8 秒内启动。阈值场景 500 人抢 550 张。高竞争和阈值场景从 `campusfood.jmx` 生成含同步集合点的计划，设置 30 秒屏障超时。
+- `warmup/`、`runs/` 每轮都有 `samples.jtl`、JMeter 日志、活动和参数、前后 SQL 核验、MySQL/Redis 计数快照、Hikari 采样及 JTL 摘要。JMeter 仅将匹配业务码的 409 和两类领券 429 视作预期响应，实际发券按 HTTP 200、可用券和 SQL 用户集合核实。复核 SQL 见结果根目录 `verify.sql`，先设置该轮的 `@activity`、`@merchant`。
+- 意外中断且会话仍有效时，可在同一命令加 `--resume`，保留完成轮次，未完成目录归档至 `attempts/` 后另开活动重跑。每套新实验使用新的账号文件、项目名及结果目录。以下命令只停止本次启动的服务，保留卷和实验结果。
+
+```sh
+while read -r pid; do kill "$pid"; done < "$work/pids"
+docker compose -p "$project" --env-file "$work/.env" stop mysql redis
+```
+
 ## 新版同步领券，48 人抢 24 张
 
 在项目根目录操作。以下命令假设当前隔离 Compose 项目名为 `campusfood`、API 在 8080、演示管理员数据已初始化。更换项目或端口时，同时调整快照命令、夹具的 `--base` 和 JMeter 的 `-Jport`。先发布一个独立活动并创建 48 个不同的学生账号。

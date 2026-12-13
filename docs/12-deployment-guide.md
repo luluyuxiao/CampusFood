@@ -58,6 +58,8 @@ mvn -f backend/pom.xml spring-boot:run
 | `REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD` | 会话、菜单缓存、通知和领券滑动窗口限流 |
 | `ROCKETMQ_ENDPOINTS`、`ROCKETMQ_PROXY_PORT` | 宿主开发默认连接 127.0.0.1:18081，容器内使用 rocketmq:8081 |
 | `COUPON_RATE_WINDOW_MS`、`COUPON_RATE_MAX_REQUESTS` | 同用户同活动窗口时长和请求上限，默认 10 秒允许 5 次 |
+| `COUPON_ACTIVITY_RATE_ENABLED`、`COUPON_ACTIVITY_RATE_WINDOW_MS`、`COUPON_ACTIVITY_RATE_MAX_REQUESTS` | 活动共享窗口，默认开启，1000 毫秒 200 次。所有实例使用同一 Redis 和相同配置 |
+| `COUPON_SOLD_OUT_ENABLED`、`COUPON_SOLD_OUT_TTL_SECONDS` | 售罄只读查询提示，默认开启，有效期 30 秒。关闭后走原 MySQL 事务 |
 | `CATALOG_CACHE_ENABLED` | JMeter 详情基线可以关闭菜单缓存；生产默认开启 |
 | `ORDER_PAYMENT_WINDOW_SECONDS` | Compose 中新订单的支付窗口，默认 900 秒，对应 Spring 配置 `campusfood.order.payment-window-seconds`。独立演示可设为 60 秒 |
 | `DEMO_ENABLED`、`DEMO_ADMIN_PASSWORD` | opt-in 初始演示数据和管理员凭据 |

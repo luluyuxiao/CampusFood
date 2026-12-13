@@ -16,11 +16,14 @@ import java.util.List;
 public class CouponService {
     private final CouponMapper mapper;
     private final CouponRateLimiter limiter;
+    private final CouponSoldOutMarker soldOut;
     private final TransactionTemplate transaction;
 
-    CouponService(CouponMapper mapper, CouponRateLimiter limiter, PlatformTransactionManager manager) {
+    CouponService(CouponMapper mapper, CouponRateLimiter limiter, CouponSoldOutMarker soldOut,
+                  PlatformTransactionManager manager) {
         this.mapper = mapper;
         this.limiter = limiter;
+        this.soldOut = soldOut;
         this.transaction = new TransactionTemplate(manager);
         this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -38,8 +41,25 @@ public class CouponService {
             throw missingActivity();
         }
         limiter.check(activityId, userId);
+        if (soldOut.isMarked(activityId)) {
+            String state = mapper.claimState(activityId, userId);
+            if ("OWNED".equals(state)) {
+                return CouponViews.Mine.from(mapper.ownedCoupon(activityId, userId));
+            }
+            if (!"AVAILABLE".equals(state)) {
+                throw rejection(state);
+            }
+            // 调库存后即使旧标记迟到，也只多一次只读检查，仍以条件扣减为准。
+            soldOut.clear(activityId);
+        }
         try {
             return transaction.execute(status -> issue(activityId, userId));
+        } catch (DomainException rejected) {
+            // 条件更新影响 0 行且数据库明确确认售罄。退出事务后补建丢失的标记。
+            if ("COUPON_SOLD_OUT".equals(rejected.code())) {
+                soldOut.mark(activityId);
+            }
+            throw rejected;
         } catch (DuplicateKeyException collision) {
             // 插券冲突已退出事务并回滚扣减，重新读取胜者已提交的券。
             var winner = mapper.ownedCoupon(activityId, userId);
@@ -57,15 +77,23 @@ public class CouponService {
         }
         if (mapper.takeStock(activityId, userId) == 1) {
             mapper.issue(activityId, userId);
-            return CouponViews.Mine.from(mapper.ownedCoupon(activityId, userId));
+            // 复用插券后的回查，当前事务仍持有活动行锁，无需额外 SELECT。
+            var issued = mapper.ownedCoupon(activityId, userId);
+            if (issued.remainingStock() == 0) {
+                soldOut.mark(activityId);
+            }
+            return CouponViews.Mine.from(issued);
         }
         // 等待库存行锁期间，本人的另一笔请求可能抢走最后一张。READ COMMITTED 可读到它。
         owned = mapper.ownedCoupon(activityId, userId);
         if (owned != null) {
             return CouponViews.Mine.from(owned);
         }
-        String rejection = mapper.rejectionReason(activityId, userId);
-        throw switch (rejection == null ? "INACTIVE" : rejection) {
+        throw rejection(mapper.rejectionReason(activityId, userId));
+    }
+
+    private DomainException rejection(String reason) {
+        return switch (reason == null ? "INACTIVE" : reason) {
             case "INACTIVE" -> missingActivity();
             case "USER_DISABLED" -> DomainException.forbidden();
             case "NOT_STARTED" -> DomainException.conflict("COUPON_NOT_STARTED", "活动尚未开始");

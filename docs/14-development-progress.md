@@ -1,5 +1,22 @@
 # 开发进度
 
+## 午餐券的两级限流和售罄重试 · 2026 年 12 月 13 日
+
+| 改动文件 | 作用 |
+|---|---|
+| `coupon/service/CouponRateLimiter.java`、`resources/lua/coupon_rate_limit.lua` | 先限制同一活动中的个人请求，再复用单键脚本限制活动总请求，区分两种 429 |
+| `coupon/service/CouponService.java`、`coupon/mapper/CouponMapper.java`、`coupon/model/CouponModels.java` | 命中提示时只读校验，插券后原查询带回剩余库存，保留重复领取和唯一键冲突处理 |
+| `coupon/service/CouponSoldOutMarker.java`、`coupon/service/CouponManagement.java` | 最后一张提交后设置短期提示，售罄回源时补建，商家调库存提交后删除 |
+| `application.yml`、`.env.example`、`compose.yaml` | 统一用户及活动限流参数和售罄提示开关、有效期 |
+| `CouponClaimsMysqlIT.java`、`CouponRedisIT.java` | 验证并发、滑窗边界、事务提交和回滚、过期、错误提示与 Redis 故障 |
+| `perf/fixtures.py`、`perf/campusfood.jmx`、`perf/compare_coupon_limits.py` | 准备独立用户、识别预期限流、执行交叉测试并采集 SQL、Redis 和连接池数据 |
+| `perf/report_coupon.py`、`docs/16-coupon-benchmark.md`、`docs/16-coupon-runs.csv` | 交叉核对样本与持有人集合，生成逐场原始值和分组对照表 |
+| `README.md`、`perf/README.md`、`docs/02`、`06`、`10`–`14`、`api-contract.md`、`memory-bank/` | 更新运行入口、流程、协议、验收、部署、实测报告、面试问答和仓库索引 |
+
+控制器继续从登录态取学生 ID，前端原有错误提示展示服务端返回的消息。无数据库结构变动，未修改锁券、支付用券、取消解锁或订单消息流程。全量 Maven 验证通过 6 项单测和 39 项集成测试，无跳过。另在两个 JVM 上核对共享限流、最后一张并发领取和跨进程重试，见[并发验收](10-concurrency-testing.md#两级限流与售罄标记)。
+
+正式 JMeter 72 场、20,976 个独立账号，实发 6,120 张券，售罄 11,088 次，活动级 429 共 3,768 次。未发现重复发券、负库存或 5xx。400 次预售罄请求的库存 UPDATE 从 400 降至 0。500 人抢 50 张时，两项开启的三轮库存 UPDATE 为 147、151、189，成功 P95 未稳定改善。追加一次 300 次/秒的窗口诊断，实际任意 1 秒最多放行 260 次。[数据、限制和阈值建议](11-performance-report.md#两级限流和售罄标记对照)
+
 ## 菜单缓存和库存流水的 JMeter 对照 · 2026 年 12 月 13 日
 
 - 在本机 M4 Mac 和独立 MySQL 8.0.44 数据卷上运行。菜单短基线每臂 2,400 次，持续负载三对共 2,896,948 次正式请求，全部成功。缓存开启后，每千请求约少 2,000 次 SELECT、多 2,001 条 Redis 命令。持续负载的三次成功请求 P95 分别下降 5、10、12 ms。

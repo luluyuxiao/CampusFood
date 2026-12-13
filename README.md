@@ -29,6 +29,18 @@ docker compose up -d --build --wait
 
 已有旧版数据的环境，请先完成[旧领券请求排空](docs/06-coupon-seckill.md)及[订单消息切换](docs/08-rocketmq-reliability.md)，再启动新版。
 
+## 午餐券的限流和售罄重试
+
+默认每个学生在同一活动中 10 秒最多请求 5 次。同一活动所有学生共享每秒 200 次的滑动窗口。两级超限都返回 429，页面按服务端提示区分个人频繁和活动拥挤。MySQL 同步扣库存、插入用户券。售罄时 Redis 记录 30 秒提示，后续请求先查本人券和活动状态，已领取学生重试仍能拿到原券。
+
+在 `.env` 设置 `COUPON_ACTIVITY_RATE_ENABLED=false` 或 `COUPON_SOLD_OUT_ENABLED=false` 可以分别关闭两项优化，重新执行 `docker compose up -d --build --wait` 生效。两项都关闭可复现原用户限流路径。参数及故障策略见[领券流程与配置](docs/06-coupon-seckill.md)，阈值选择见[实测报告](docs/11-performance-report.md)。
+
+只运行领券专项测试时需启动 Docker。
+
+```bash
+mvn -f backend/pom.xml -Dtest=CouponRedisIT,CouponClaimsMysqlIT test
+```
+
 ## 查一道菜的库存为什么变了
 
 商家登录后进入「菜品与套餐」，搜索商品并点击该行的「库存明细」。普通员工和管理员都能查看本店商品的变动原因、份数、余额、操作人及关联订单。管理员通过「调整库存」输入正数补货或负数盘减。已有 V4 数据的部署先按[库存期初迁移步骤](docs/12-deployment-guide.md#库存流水从-v4-升级至-v5)切换。
