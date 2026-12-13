@@ -78,6 +78,40 @@ FROM merchant_daily_item_sales WHERE quantity>0 ORDER BY 1,2,3,4;
 
 迁移不要求重投历史事件。旧归档及已生成的旧订单重放任务归订单组。未完成的正常消息仍可投递，已回填记录由业务键防重。MySQL DDL 可能单独提交，若升级中断请保持停写，核对 Flyway 历史和备份，确认实际已执行的语句后再恢复。不要手工重复执行回填或清空卷。[支付事件设计与核验](17-payment-events.md)
 
+## 从 V6 升级订单提醒与消息投递
+
+V7 为 orders 增加按本店、状态、支付时间、ID 查询的索引。V8 为 message_outbox 增加虚拟列及到期扫描索引。两次迁移都保留已有数据和任务，业务表较大时应提前评估索引构建时间和 DDL 锁等待。先备份，安排维护时段，停止旧应用实例及 IDE 中的中继，沿用原 Compose 项目和数据卷。
+
+```bash
+docker compose config --quiet
+docker compose stop frontend backend
+docker compose up -d --build --wait
+docker compose logs --tail=100 backend
+curl -fsS http://127.0.0.1:8080/actuator/metrics/campusfood.outbox.due
+```
+
+核对 Flyway V7、V8 均成功，启动后观察到期任务与最老等待时间。保留旧租约，等到期后由中继重领。不要批量改回 PENDING 或手动清除令牌。Compose 的后端停机宽限为 2 分钟，留出发送任务收尾、三组 SDK 客户端关闭和数据库资源释放时间。若从 V5 或更早版本升级，还需先按上文完成停写和历史数据核对。
+
+下表各项可在 `.env` 中覆盖，Spring 属性相对于 `campusfood`。Compose 重新创建后端后生效。本机 Maven 或 IDEA 启动时把变量加载到应用进程。三个提醒参数由摘要响应下发，无需修改 Vue 构建参数。
+
+| 环境变量 | Spring 属性 | 默认值 | 用途 |
+|---|---|---|---|
+| `OUTBOX_IDLE_MS` | `messaging.outbox-delay-ms` | `500` | 空闲或本轮未取满时等待的毫秒数，至少 10。沿用原 Spring 属性，满批且有容量时不等待 |
+| `OUTBOX_BATCH_SIZE` | `messaging.batch-size` | `8` | 每批上限，实际还受可用发送许可限制 |
+| `OUTBOX_LEASE_SECONDS` | `messaging.lease-seconds` | `30` | 认领有效期。需覆盖正常网络调用、写回与调度延迟，太短会导致不必要的重领 |
+| `OUTBOX_MAX_ATTEMPTS` | `messaging.max-attempts` | `8` | 自动投递次数上限，耗尽转 DEAD，管理员可核对后重试 |
+| `OUTBOX_CORE_POOL_SIZE` | `messaging.core-pool-size` | `4` | 核心线程数，不得超过最大发送线程数 |
+| `OUTBOX_MAXIMUM_POOL_SIZE` | `messaging.maximum-pool-size` | `8` | 最大发送线程数，同时也是并发许可总数 |
+| `OUTBOX_QUEUE_CAPACITY` | `messaging.queue-capacity` | `16` | 有界交接队列长度，不能用于放大认领量 |
+| `OUTBOX_KEEP_ALIVE_SECONDS` | `messaging.keep-alive-seconds` | `60` | 超过核心数量的空闲线程回收秒数 |
+| `OUTBOX_THREAD_NAME_PREFIX` | `messaging.thread-name-prefix` | `outbox-sender-` | 发送线程名前缀，便于线程转储排障 |
+| `OUTBOX_METRICS_INTERVAL_MS` | `messaging.metrics-interval-ms` | `15000` | 采集一次数据库积压快照的间隔，至少 1000 毫秒 |
+| `ORDER_OVERDUE_AFTER_SECONDS` | `order.overdue-after-seconds` | `60` | 从真实支付时间起算的待接单超时阈值，单位秒 |
+| `ORDER_REMINDER_INTERVAL_SECONDS` | `order.reminder-interval-seconds` | `60` | 同一标签页超时提醒冷却秒数 |
+| `ORDER_POLL_INTERVAL_SECONDS` | `order.poll-interval-seconds` | `10` | 前台可见且在线时补查间隔，单位秒 |
+
+线程数量和队列长度取正整数，线程名前缀非空。默认最大并发 8，避免所有发送结果同时写回时用完默认 16 个 Hikari 连接。连接池还服务于业务、消费和定时检查，未给任何模块独占预留连接。调参应先核查发送时长、数据库连接等待、重试次数和队列长度。[投递指标与恢复步骤](08-rocketmq-reliability.md) · [商家提醒规则](09-websocket.md)
+
 ## 使用本机已构建的后端 JAR
 
 容器构建阶段的 Maven 下载遇到网络故障时，可以先在宿主机验证并生成 `backend/target/campusfood.jar`，再用该 JAR 构建相同的运行镜像。前端仍通过 Dockerfile 构建。

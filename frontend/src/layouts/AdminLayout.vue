@@ -1,13 +1,20 @@
 <script setup lang="ts">
-import { ArrowLeft, Bell, Box, DataAnalysis, Document, Food, Menu, Message, Tickets, User } from '@element-plus/icons-vue'
+import { computed } from 'vue'
+import { ArrowLeft, ArrowRight, Bell, Box, Clock, DataAnalysis, Document, Food, Menu, Message, Tickets, User } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
 import BrandMark from '../components/BrandMark.vue'
+import { pendingOrdersRoute } from '../composables/pendingOrders'
 import { useRealtimeStore } from '../stores/realtime'
 import { useSessionStore } from '../stores/session'
 
 const route = useRoute()
 const auth = useSessionStore()
 const realtime = useRealtimeStore()
+const summary = computed(() => realtime.pendingSummary)
+const waiting = computed(() => {
+  const seconds = summary.value?.oldestWaitingSeconds ?? 0
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+})
 const navigation = [
   { name: 'admin-overview', label: '经营概览', icon: DataAnalysis },
   { name: 'admin-orders', label: '订单管理', icon: Document },
@@ -30,6 +37,10 @@ const navigation = [
           <RouterLink v-if="!entry.admin || auth.user?.role === 'ADMIN'" :to="{ name: entry.name }"
             :class="{ active: route.name === entry.name || (route.name === 'admin-order' && entry.name === 'admin-orders') }">
             <el-icon><component :is="entry.icon" /></el-icon>{{ entry.label }}
+            <span v-if="entry.name === 'admin-orders'" class="pending-count" data-testid="pending-count" role="status" title="待接单数量"
+              :class="{ busy: summary?.pendingCount }" :aria-label="summary ? `${summary.pendingCount} 笔待接单` : '待接单数量暂不可用'">
+              {{ summary?.pendingCount ?? '—' }}
+            </span>
           </RouterLink>
         </template>
       </nav>
@@ -48,7 +59,14 @@ const navigation = [
           </RouterLink>
         </div>
       </header>
-      <main id="admin-content" class="admin-content" tabindex="-1"><RouterView /></main>
+      <main id="admin-content" class="admin-content" tabindex="-1">
+        <RouterLink v-if="summary?.overdueCount" :to="pendingOrdersRoute" class="pending-overdue" data-testid="pending-overdue">
+          <el-icon><Clock /></el-icon>
+          <span><strong>{{ summary.overdueCount }} 笔订单待接单超时</strong> 最长等待 {{ waiting }}</span>
+          <b>立即处理 <el-icon><ArrowRight /></el-icon></b>
+        </RouterLink>
+        <RouterView />
+      </main>
     </div>
   </div>
 </template>

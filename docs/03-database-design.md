@@ -50,10 +50,14 @@ erDiagram
 | `user_coupon(activity_id,user_id)` 唯一 | 同一活动每人仅一张，支持重试按唯一键查回用户券 |
 | `coupon_claim_request.request_id` 主键 | 旧异步申请按 ID 和归属只读查询，新领取直接返回用户券 |
 | `orders.pickup_digest` 唯一 | 凭证仅保存 32 字节 SHA-256 摘要，有效期、核销员工外键及时间随订单保存 |
-| `message_outbox(status,next_attempt_at,id)`、商家创建时间索引 | 认领到期工作，管理员按商家筛查消息 |
+| V7 `idx_orders_merchant_pending(merchant_id,status,paid_at,id)` | 本店 PAID 的计数、最早支付时间和超时订单顺序。总数与取前 20 个 ID 分开计算 |
+| V8 `message_outbox.relay_active` 和 `idx_outbox_relay_due(relay_active,next_attempt_at,id)` | 虚拟列把可参与投递的两种状态放进同一有序范围，批量锁定时按到期时间和 ID 取数 |
+| 原 `message_outbox(status,next_attempt_at,id)`、商家创建时间索引 | 保留按状态检索及商家筛查能力 |
 | `catalog_invalidation(merchant_id)` 主键，按重试时间索引 | 合并同一商家失效请求，CAS 删除当前变化标识 |
 
 ## 并发与事务
+
+- V8 的 `relay_active` 由 MySQL 自动计算。排除 COUPON_CLAIM 后，PENDING 和 SENDING 为 1，其他记录为 0。到期条件继续使用 `next_attempt_at <= UTC_TIMESTAMP(6)`。旧索引把两种状态分为两段，合并排序可能扩大加锁范围。新索引让两者按时间连续扫描，命中后再按主键批量设置令牌、到期时间和次数。V7、V8 不修改旧事件信封、状态、支付时间或订单规则。
 
 - 下单事务锁用户行，确定购物车边界。按商品类型和 ID 顺序预留库存，条件更新同时限制店铺、上架状态和可售数量。保存券锁、订单与明细快照、Outbox 后一并提交。
 - 商品写事务持有 SKU 行锁，通过 `INSERT ... SELECT` 从同一行拷贝刚写入的库存到 `stock_after`。流水同时保存带符号的 `delta`。数据库从具体原因生成 `order_effect`，同一订单即使换一种回补原因，也受同一唯一键约束。人工调整没有订单号，每次提交有独立的流水主键和员工 ID。

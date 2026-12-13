@@ -5,6 +5,7 @@ import { orderLabels } from '../format'
 import type { Order, OrderEvent } from '../models'
 import { useRealtimeStore } from '../stores/realtime'
 import { useSessionStore } from '../stores/session'
+import { usePendingOrders } from './pendingOrders'
 
 const messageTypes = new Set(['NEW_ORDER', 'ORDER_UPDATED', 'ORDER_URGED'])
 
@@ -20,6 +21,7 @@ export function useOrderConnection() {
   let lastPong = 0
   const seen = new Set<string>()
   const checking = new Map<number, AbortController>()
+  const { notifyNewOrder } = usePendingOrders(id => checking.get(id)?.abort())
 
   function stop() {
     generation++
@@ -80,7 +82,7 @@ export function useOrderConnection() {
     }
     if (controller.signal.aborted || event.status !== order.status) return
     if (event.type === 'NEW_ORDER' && auth.staff && order.status === 'PAID') {
-      ElNotification({ title: '收到新订单', message: `订单 #${event.orderId} 已付款，请及时接单。`, type: 'success' })
+      notifyNewOrder(order.id)
     } else if (event.type === 'NEW_ORDER' && !auth.staff && order.status === 'PAID' && realtime.firstPaymentNotice(order.id)) {
       ElNotification({ title: '支付成功', message: `订单 #${order.id} 已付款，等待商家接单。`, type: 'success' })
     } else if (event.type === 'ORDER_URGED' && auth.staff) {
@@ -142,7 +144,7 @@ export function useOrderConnection() {
     else networkReturned()
   }
 
-  watch(() => auth.token, () => {
+  watch([() => auth.token, () => auth.user?.merchantId, () => auth.user?.id], () => {
     stop()
     seen.clear()
     realtime.resetNotices()

@@ -16,8 +16,12 @@ flowchart LR
     Order --> Mysql
     Coupon --> Redis
     Coupon --> Mysql
-    Mysql --> Outbox[Outbox 中继]
-    Outbox --> MQ[(RocketMQ 5)]
+    Mysql --> Outbox[按发送容量批量认领 Outbox]
+    Outbox --> Pool[独立有界发送线程池]
+    Pool --> MQ[(RocketMQ 5)]
+    Pool -->|校验租约写回| Mysql
+    A -->|事件触发及前台定时补查| Summary[本店待接单摘要]
+    Summary -->|PAID| Mysql
     MQ --> Consumer[订单通知与超时组]
     MQ --> Points[积分组]
     MQ --> Sales[销售统计组]
@@ -38,7 +42,7 @@ flowchart LR
 | catalog | `CatalogController`、`CatalogAdminController` | MySQL 菜单、Redis 元数据、Redisson 回填锁 |
 | order | `OrderController`、`OrderService`、`OrderExpiryScanner` | MySQL 状态、订单快照、库存条件更新、一次性取餐核销 |
 | coupon | `CouponController`、`CouponAdminController`、`CouponRateLimiter`、`CouponSoldOutMarker` | 用户及活动两级滑动窗口、售罄只读校验、MySQL 同步扣库存及发券 |
-| messaging | `OutboxService`、`OutboxRelay`、`MessageConsumers` | 事务 Outbox、定时消息、消费重试与失败重放 |
+| messaging | `OutboxService`、`OutboxRelay`、`MessageConsumers` | 事务 Outbox、批量认领、受限并发投递、定时消息、消费重试与定向重放 |
 | points | `PointsController`、`PointsService` | 按订单记录实际支付积分和全额退款扣回，流水求和得余额 |
 | sales | `SalesService`、`RankingController`、`RankingService` | 按原支付日累计净额、有效单数和分 SKU 销量，学生热销榜使用短期 ZSet |
 | websocket | `SocketConfig`、`OrderSocket` | Redis Pub/Sub 和单实例本地连接表 |
@@ -61,5 +65,5 @@ com.campusfood.order
 - Redis 用于菜单读取、会话、领券限流、短期售罄提示和跨实例通知。菜单读取和售罄标记读取异常时回源 MySQL，领券限流服务故障时返回 503。
 - RocketMQ 将待支付订单的截止检查投递到定时主题，将状态事件投递到普通主题。数据库逾期扫描和消息消费者调用同一关单服务。
 - 支付成功和拒单退款各写一条普通订单事件，由三个组独立消费。积分组和销售组各自开启事务，调用 `PaymentLookup.lock` 读取订单及支付事实。任一组故障不会回滚已提交的支付或其他组的结果。[支付事件与反向补偿](17-payment-events.md)
-- 订单反复读取都由 REST 支持。WebSocket 减少客户端主动轮询频率。
+- 订单通知由 WebSocket 提供。商家工作台还通过 `PendingOrderService` 查询本店 PAID 摘要，即使推送遗漏也能发现未处理订单。见[投递与监控](08-rocketmq-reliability.md)和[漏单补查](09-websocket.md)。
 - Application 表列、Redis 键、MQ 名称或事件结构改变时，应协调迁移与消息排空。当前 Compose 为单节点中间件演示部署。

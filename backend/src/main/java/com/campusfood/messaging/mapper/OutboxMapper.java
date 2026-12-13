@@ -22,19 +22,41 @@ public interface OutboxMapper {
 
     @Select("""
             SELECT id, payload, attempts, target_group
-            FROM message_outbox
-            WHERE event_type <> 'COUPON_CLAIM' AND status IN ('PENDING', 'SENDING') AND next_attempt_at <= UTC_TIMESTAMP(6)
+            FROM message_outbox FORCE INDEX (idx_outbox_relay_due)
+            WHERE relay_active = 1 AND next_attempt_at <= UTC_TIMESTAMP(6)
             ORDER BY next_attempt_at, id
-            LIMIT 1 FOR UPDATE SKIP LOCKED
+            LIMIT #{limit} FOR UPDATE SKIP LOCKED
             """)
-    Job lockNextDue();
+    List<Job> lockDue(int limit);
 
     @Update("""
-            UPDATE message_outbox SET status = 'SENDING', attempts = attempts + 1,
-                next_attempt_at = UTC_TIMESTAMP(6) + INTERVAL 30 SECOND, lease_token = #{token}
-            WHERE id = #{id}
+            <script>
+            UPDATE message_outbox FORCE INDEX (PRIMARY)
+            SET status = 'SENDING', attempts = LEAST(attempts + 1, #{maxAttempts}),
+                next_attempt_at = TIMESTAMPADD(SECOND, #{leaseSeconds}, UTC_TIMESTAMP(6)), lease_token = #{token}
+            WHERE id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+              AND relay_active = 1 AND next_attempt_at &lt;= UTC_TIMESTAMP(6)
+            </script>
             """)
-    void leased(@Param("id") String id, @Param("token") String token);
+    int lease(List<String> ids, String token, int leaseSeconds, int maxAttempts);
+
+    @Update("""
+            UPDATE message_outbox SET status = 'PENDING', attempts = #{previousAttempts}, lease_token = NULL,
+                next_attempt_at = TIMESTAMPADD(SECOND, 1, UTC_TIMESTAMP(6)), last_error = '发送任务未启动，等待重新认领'
+            WHERE id = #{id} AND status = 'SENDING' AND lease_token = #{token}
+            """)
+    int releaseUnsent(String id, String token, int previousAttempts);
+
+    @Select("""
+            SELECT COUNT(CASE WHEN status='PENDING' THEN 1 END) AS pending,
+                   COUNT(CASE WHEN next_attempt_at <= UTC_TIMESTAMP(6) THEN 1 END) AS due,
+                   COUNT(CASE WHEN status='SENDING' THEN 1 END) AS sending,
+                   COALESCE(TIMESTAMPDIFF(SECOND, MIN(created_at), UTC_TIMESTAMP(6)), 0) AS oldest_seconds
+            FROM message_outbox WHERE relay_active = 1
+            """)
+    Backlog backlog();
+
+    record Backlog(long pending, long due, long sending, long oldestSeconds) {}
 
     @Update("""
             UPDATE message_outbox SET status = 'SENT', last_error = NULL, lease_token = NULL

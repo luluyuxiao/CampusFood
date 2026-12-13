@@ -8,6 +8,7 @@ import com.campusfood.order.model.OrderModels.OrderDetailRow;
 import com.campusfood.order.model.OrderModels.OrderDraft;
 import com.campusfood.order.model.OrderModels.OrderRow;
 import com.campusfood.order.model.OrderModels.Payment;
+import com.campusfood.order.model.OrderModels.PendingSummaryRow;
 import com.campusfood.order.model.OrderModels.PickupRow;
 import com.campusfood.order.model.OrderModels.Popular;
 import com.campusfood.order.model.OrderModels.PricedLine;
@@ -66,6 +67,28 @@ public interface OrderMapper {
             """)
     List<OrderRow> list(@Param("userId") Long userId, @Param("merchantId") Long merchantId, @Param("status") Status status,
                         @Param("beforeId") Long beforeId, @Param("limit") int limit);
+
+    // 一条语句读同一快照、同一数据库时刻。LIMIT 仅约束提醒 ID，不截断总数。
+    @Select("""
+            SELECT totals.*, overdue.id AS overdue_order_id
+            FROM (
+                SELECT COUNT(*) AS pending_count,
+                       COUNT(CASE WHEN paid_at <= UTC_TIMESTAMP(6) - INTERVAL #{overdueAfterSeconds} SECOND
+                                  THEN 1 END) AS overdue_count,
+                       COALESCE(GREATEST(0, TIMESTAMPDIFF(SECOND, MIN(paid_at), UTC_TIMESTAMP(6))), 0)
+                           AS oldest_waiting_seconds
+                FROM orders WHERE merchant_id = #{merchantId} AND status = 'PAID'
+            ) totals
+            LEFT JOIN (
+                SELECT id, paid_at FROM orders
+                WHERE merchant_id = #{merchantId} AND status = 'PAID'
+                  AND paid_at <= UTC_TIMESTAMP(6) - INTERVAL #{overdueAfterSeconds} SECOND
+                ORDER BY paid_at, id LIMIT 20
+            ) overdue ON TRUE
+            ORDER BY overdue.paid_at, overdue.id
+            """)
+    List<PendingSummaryRow> pendingSummary(@Param("merchantId") long merchantId,
+                                           @Param("overdueAfterSeconds") int overdueAfterSeconds);
 
     @Select("""
             <script>

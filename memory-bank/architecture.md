@@ -6,6 +6,8 @@
 - `compose.yaml` 声明应用、MySQL、Redis、RocketMQ NameServer、Broker/Proxy 和主题初始化任务；`scripts/` 放可重复执行的开发或验证入口。
 - `perf/` 包含 JMeter 计划、同步领券夹具和分组延迟汇总，并保留旧版 Stream 与 RabbitMQ 的基准结果。浏览器领取时间与全旅程测试入口在 `frontend/scripts/`。
 - `deploy/rocketmq/` 定义单节点 Broker 配置及主题、消费组初始化。`backend/src/main/resources/db/migration/` 的 V4 为订单增加取餐凭据摘要、有效期和核销审计。
+- V7 为商家待接单查询建立订单索引，V8 为 Outbox 添加可认领状态标记和到期索引。`messaging/OutboxSettings`、`messaging/mapper/OutboxMapper`、`messaging/service/OutboxRelay` 负责容量配置、批量认领、独立发送及积压采样。并发及故障测试见 `messaging/service/OutboxRelayIT`。[投递设计](../docs/08-rocketmq-reliability.md)
+- `order/controller/OrderController`、`order/service/PendingOrderService`、`order/mapper/OrderMapper` 提供本店待接单摘要。前端 `composables/pendingOrders.ts` 与 `orderConnection.ts` 共用 `stores/realtime.ts`，`AdminLayout.vue` 展示角标及横幅，`OrdersView.vue` 处理 PAID 路由。浏览器验收见 `frontend/scripts/test-pending-orders.mjs`。[商家补查机制](../docs/09-websocket.md)
 - `V6__payment_projections.sql` 回填积分、订单统计、商家及商品日汇总，并为消息归档与重放补充组名。`messaging/service/MessageConsumers` 分派三个独立消费组。`order/service/PaymentLookup` 为积分与销售事务锁定同一份支付事实。[支付事件设计](../docs/17-payment-events.md)
 - `points/service/PointsService` 管理积分流水，`sales/service/SalesService` 维护销售日统计。`RankingService` 与 `RankingCache` 提供经营概览和学生热销榜。前端组件为 `PointsLedger.vue`、`DailyRanking.vue`，刷新逻辑在 `composables/paymentSummary.ts`。
 - 后端验收入口有 `PaymentProjectionMySqlIT`、`sales/service/RankingIT`、`CampusFoodIT` 和消息模块单测。`frontend/scripts/test-payment-events.mjs` 通过 Chrome 验证扣券支付、双端提醒、积分、销量、拒单和冲回。

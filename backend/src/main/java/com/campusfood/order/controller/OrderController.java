@@ -4,12 +4,14 @@ import com.campusfood.auth.RequestUser;
 import com.campusfood.common.ApiResponse;
 import com.campusfood.order.model.OrderModels.Checkout;
 import com.campusfood.order.model.OrderModels.Order;
+import com.campusfood.order.model.OrderModels.PendingSummary;
 import com.campusfood.order.model.OrderModels.PickupCode;
 import com.campusfood.order.model.OrderModels.PickupInput;
 import com.campusfood.order.model.OrderModels.PickupReceipt;
 import com.campusfood.order.model.OrderModels.Status;
 import com.campusfood.order.model.OrderModels.Transition;
 import com.campusfood.order.service.OrderService;
+import com.campusfood.order.service.PendingOrderService;
 import com.campusfood.order.service.PickupService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -33,12 +35,13 @@ import java.util.List;
 @RequestMapping("/api")
 class OrderController {
     private final OrderService orders;
-
     private final PickupService pickups;
+    private final PendingOrderService pending;
 
-    OrderController(OrderService orders, PickupService pickups) {
+    OrderController(OrderService orders, PickupService pickups, PendingOrderService pending) {
         this.orders = orders;
         this.pickups = pickups;
+        this.pending = pending;
     }
 
     @PostMapping("/orders")
@@ -93,6 +96,12 @@ class OrderController {
                                          @RequestParam(defaultValue = "30") @Min(1) @Max(100) int limit) {
         long merchantId = RequestUser.staff().merchantId();
         return ApiResponse.success(orders.list(null, merchantId, status, beforeId, limit));
+    }
+
+    @GetMapping("/admin/orders/pending-summary")
+    ResponseEntity<ApiResponse<PendingSummary>> pendingSummary() {
+        var summary = pending.summary(RequestUser.staff().merchantId());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(summary));
     }
 
     @GetMapping("/admin/orders/{id}")

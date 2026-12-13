@@ -20,6 +20,10 @@ mvn -f backend/pom.xml verify -Dit.test=OrderMySqlIT,CouponClaimsMysqlIT,CouponR
 | MySQL 同步发券 | `CouponClaimsMysqlIT` | 30 人抢 5 张，两个会话同时查到本人未领，覆盖唯一键冲突和最后一张。插券后注入失败可回滚库存与券 |
 | Broker 暂停与恢复 | `CampusFoodIT` | 暂停真实 RocketMQ，领券仍可同步使用。订单 Outbox 在 Broker 恢复后补发，逾期订单取消，库存和券释放 |
 | 发布参数与消费重投 | `RocketPublisherTest`、`MessageConsumersTest` | 检查定时消息沿用原截止时间和业务键、普通通知、事务失败重试、归档提交后 ACK |
+| Outbox 批量认领 | `OutboxRelayIT` | 同时启动两个认领事务并锁住最早的一行，其他四行分成互不重复的两批。模拟更新部分行，确认整个认领事务回滚 |
+| 发送容量和租约 | `OutboxRelayIT` | 控制发布器回执，验证 1 个核心线程能扩至配置上限 3，另 2 条仍在数据库等待。检查单条失败、退避、拒绝恢复、超时重领、停机等待和过期写回 |
+| 发送后丢失确认 | `CampusFoodIT` | 复现过期 SENDING 记录，由真实中继重发同一事件。确认两组再次消费、积分流水仍一条，购买两份的销量仍为两份 |
+| 商家待接单与漏推送 | `CampusFoodIT`、`test:pending-orders` | 校验本店计数、最早 20 个超时 ID、员工权限、学生和跨店隔离。Chrome 主动丢弃一笔真实支付推送，核对定期补查、复联、角标、冷却及操作后清理 |
 | 失败记录重放 | `CampusFoodIT` | 用已归档订单消息验证本店管理员重放、其他商家及用户拒绝、重复重放拒绝 |
 | 一次性取餐 | `OrderMySqlIT`、`CampusFoodIT` | 两名员工并发核销同码，第一笔完成，第二笔返回原回执。错误码、换码、过期和跨店访问均受数据库校验 |
 | 热点回源和缓存失效 | `CampusFoodIT` | 12 个详情请求同时冷读，相近范围内仅一次或少量锁等待回源；暂停真实 Redis 后公开菜单继续读 MySQL，提交后的失效记录保留并于恢复后处理 |
@@ -28,6 +32,21 @@ mvn -f backend/pom.xml verify -Dit.test=OrderMySqlIT,CouponClaimsMysqlIT,CouponR
 | 价格、评价与退款统计 | `OrderMySqlIT`、`CampusFoodIT` | 菜品改价保留历史明细，已完成订单可评价，商家可控制可见性，已拒单退款从营业额扣除 |
 
 此前单级限流版本在独立源码副本使用真实 MySQL 8.4 与 Redis 7.4 执行，5 项事务测试和 2 项限流测试全部通过。另在真实 HTTP 入口连续领取 6 次，前 5 次得到同一券 ID，第 6 次返回 429 `COUPON_RATE_LIMITED`，10 秒后重试查回原券。该活动初始 2 张，最终券包 1 张、余量 1。完整验证的命令与执行结果见[开发进度](14-development-progress.md)。商品详情、领券和下单的负载采样见[JMeter 实测报告](11-performance-report.md)。
+
+## 单独验证 Outbox 与商家提醒
+
+```bash
+mvn -f backend/pom.xml -Dtest=OutboxRelayIT test
+mvn -f backend/pom.xml -Dit.test=CampusFoodIT verify
+set -a
+. ./.env
+set +a
+npm --prefix frontend run test:pending-orders
+```
+
+前两个命令会使用隔离的 Testcontainers。Outbox 专项使用真实 MySQL 和可控发布器，便于精确控制两个事务、慢发送和异常。CampusFoodIT 使用真实 MySQL、Redis、RocketMQ 和 HTTP 接口。
+
+浏览器验收需要先启动独立演示环境，在 `frontend` 安装 npm 依赖和本机 Chrome。默认访问 `http://localhost:8081`，Vite 可设置 `JOURNEY_WEB_URL`。商家初始应无 PAID 且番茄牛腩饭至少有 2 份。脚本在支付后丢弃第二笔 WS，断网、恢复，再人为延迟一份接单前的摘要，确认它不会覆盖新状态。默认等待两轮提醒。结束后保留一笔制作中、一笔已退款，失败清理只尝试拒绝脚本本次创建且仍为 PAID 的订单。可将 `PENDING_SCREENSHOTS` 指向可写目录保存超时界面。
 
 ## 两级限流与售罄标记
 

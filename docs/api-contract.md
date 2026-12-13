@@ -67,6 +67,7 @@ Product 为 {id,type,categoryId,name,description,imageUrl,price,stock,available,
 | POST /orders/{id}/pickup-code | USER，本人 READY 订单；每次签发替换旧码 | {orderId,code,expiresAt} |
 | POST /admin/orders/pickup/redeem | 本店 STAFF 或 ADMIN，{code} | {orderId,alreadyPickedUp,redeemedAt} |
 | GET /admin/orders | ?status=&beforeId=&limit=，当前商家 | Order[] |
+| GET /admin/orders/pending-summary | 本店 STAFF、ADMIN，无需请求参数 | PendingSummary |
 | GET /admin/orders/{id} | 当前商家 | Order |
 | POST /admin/orders/{id}/transition | {action,reason?,pickupCode?}，ACCEPT、REJECT、READY。COMPLETE 必须提交本订单的 pickupCode，并调用同一核销事务 | Order |
 | GET /admin/reviews | ?beforeId=&limit= | Review[] |
@@ -76,6 +77,26 @@ Product 为 {id,type,categoryId,name,description,imageUrl,price,stock,available,
 首次结算与提交结果未知时的重试，使用同一个 `Idempotency-Key` 和原始请求体。即使购物车已清空，重试仍返回原订单。相同用户和键若改变商家、优惠券或规范化后的备注，返回 HTTP 409 `IDEMPOTENCY_KEY_REUSED`。确认结果后再发起新的购买，页面会生成新键。
 
 CartItem 为 {type,productId,name,imageUrl,price,quantity,stock,available,lineTotal}。Order 为 {id,merchantId,merchantName,status,subtotal,discount,total,expireAt,createdAt,paidAt,remark,cancelReason,lastUrgedAt,details:[{id,type,productId,name,unitPrice,quantity,lineTotal,reviewed}],couponId}。状态为 PENDING_PAYMENT、PAID、PREPARING、READY、COMPLETED、CANCELLED。Review 为 {id,orderId,orderDetailId,productName,rating,comment,displayName,visible,createdAt}。模拟支付幂等回调采用同一个归属与状态受控的支付事务入口，前端只调用 /pay。
+
+## 商家待接单摘要
+
+`GET /api/admin/orders/pending-summary` 使用当前登录员工的商家 ID，附带其他 `merchantId` 不改变查询范围。未登录返回 401，普通学生返回 403。响应禁止缓存。以下为成功响应中的 `data` 示例。
+
+```json
+{
+  "pendingCount": 5,
+  "overdueCount": 2,
+  "oldestWaitingSeconds": 120,
+  "overdueOrderIds": [1001, 1003],
+  "overdueAfterSeconds": 60,
+  "reminderIntervalSeconds": 60,
+  "pollIntervalSeconds": 10
+}
+```
+
+`pendingCount` 只含本店 PAID。用 MySQL 当前时间减去支付时间计算最长等待秒数，达到阈值即计入 `overdueCount`。总数不限，`overdueOrderIds` 按 `paid_at,id` 升序最多返回 20 个。没有待接单时三个数值为 0，ID 列表为空。最后三个字段分别是超时阈值、重复提醒冷却和前台补查周期，均为正整数秒。
+
+工作台点击提醒进入 `/admin/orders?status=PAID`。列表继续调用原有 `GET /api/admin/orders?status=PAID`，可分页查询全部待接单。[补查与去重](09-websocket.md)
 
 ## 积分与销售统计
 

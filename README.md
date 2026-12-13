@@ -29,6 +29,25 @@ docker compose up -d --build --wait
 
 已有旧版数据的环境，请先完成[旧领券请求排空](docs/06-coupon-seckill.md)及[订单消息切换](docs/08-rocketmq-reliability.md)，再启动新版。
 
+## 商家怎样发现漏掉的新订单
+
+1. 商家登录后留在「菜品与套餐」页面。在另一个标签页用学生账号下单并模拟支付。商家应收到新订单提示，「订单管理」角标显示本店已付款待接单总数。
+2. 保持商家页面可见，先不接单。支付满 60 秒后，下一次摘要补查会显示超时横幅和最长等待时间。点击横幅进入 `/admin/orders?status=PAID`，可直接处理待接单。超时只提醒，不会取消已支付订单。
+3. 工作台每 10 秒补查一次，断线恢复或重新可见时立即安排补查。持续未处理的超时订单按 60 秒冷却合并提醒。接单或拒单后刷新角标。用户退出后停止补查。
+
+订单事件由独立 Outbox 线程池投递，默认一批最多 8 条，先预留发送能力再认领。空闲等待 500 毫秒，投递结果受租约令牌保护。已有 V6 库由 Flyway 追加 V7、V8，保留历史订单和消息。[投递机制和监控](docs/08-rocketmq-reliability.md) · [提醒与补查](docs/09-websocket.md) · [配置和升级](docs/12-deployment-guide.md#从-v6-升级订单提醒与消息投递)
+
+在没有其他待接单的独立演示环境运行以下命令。需要 Docker、本机 Chrome 和可用的番茄牛腩饭。浏览器脚本创建两笔真实演示订单，拦截一笔推送，等待两轮提醒，然后接单一笔、拒单一笔。默认要等待两分钟以上。
+
+```bash
+mvn -f backend/pom.xml -Dtest=OutboxRelayIT test
+set -a
+. ./.env
+set +a
+npm --prefix frontend ci
+npm --prefix frontend run test:pending-orders
+```
+
 ## 看一笔支付如何影响积分和销量
 
 1. 在演示商家用学生账号领取满 20 减 5 的券，购买 2 份番茄牛腩饭。原价 45.60 元，模拟支付 40.60 元。支付订单、流水、用券和一条支付 Outbox 一起提交。

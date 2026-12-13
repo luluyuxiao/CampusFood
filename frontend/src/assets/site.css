@@ -330,6 +330,13 @@ ul, ol { margin: 0; padding: 0; }
 .admin-nav a .el-icon, .admin-shop-link .el-icon { font-size: 1.03rem; }
 .admin-nav a:hover, .admin-shop-link:hover { background: #2b533d; }
 .admin-nav a.active { background: #e8f0df; color: #1d442e; }
+.pending-count { margin-left: auto; min-width: 22px; padding: 1px 6px; border-radius: 12px; font-size: .75rem; font-variant-numeric: tabular-nums; text-align: center; background: rgb(128 155 124 / 24%); }
+.pending-count.busy { color: #643310; background: #ffd18d; }
+.pending-overdue { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding: 12px 16px; color: #7e4119; background: #fff1d7; border: 1px solid #f3d3a0; border-radius: 12px; font-size: .85rem; }
+.pending-overdue:hover { background: #ffebc6; }
+.pending-overdue > .el-icon { flex: none; font-size: 1.17rem; }
+.pending-overdue strong { margin-right: 9px; }
+.pending-overdue b { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; white-space: nowrap; }
 .admin-shop-link { margin-top: auto; }
 .admin-workspace { min-width: 0; }
 .admin-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 69px; padding: 10px 23px; border-bottom: 1px solid var(--subtle); background: #fffefa; }
@@ -448,6 +455,8 @@ ul, ol { margin: 0; padding: 0; }
   .admin-sidebar .brand { margin-left: 0; }
   .admin-nav { grid-column: 1 / -1; grid-row: 2; display: flex; flex-wrap: nowrap; gap: 4px; padding-bottom: 5px; }
   .admin-nav a, .admin-shop-link { padding: 7px 9px; font-size: .78rem; }
+  .pending-overdue { padding: 9px 10px; gap: 7px; margin-bottom: 12px; font-size: .78rem; }
+  .pending-overdue strong { display: block; }
   .admin-shop-link { grid-column: 2; grid-row: 1; margin-top: 0; }
   .admin-header { min-height: 51px; padding: 7px 12px; }
   .admin-tools { gap: 7px; }

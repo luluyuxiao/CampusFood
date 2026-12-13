@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, Refresh } from '@element-plus/icons-vue'
 import PickupRedemption from '../components/PickupRedemption.vue'
 import ResourceState from '../components/ResourceState.vue'
@@ -11,6 +11,7 @@ import type { Order, OrderStatus } from '../models'
 import { useRealtimeStore } from '../stores/realtime'
 
 const route = useRoute()
+const router = useRouter()
 const realtime = useRealtimeStore()
 const admin = computed(() => route.name === 'admin-orders')
 const status = ref<OrderStatus | ''>('')
@@ -19,8 +20,21 @@ const { rows, loading, error, more, refresh, nextPage, clear } = useCursorList<O
   return request<Order[]>(admin.value ? '/admin/orders' : '/orders', { params: { ...params, status: status.value || undefined }, signal })
 })
 
+watch([admin, () => route.query.status], ([staff, value]) => {
+  status.value = staff ? statuses.find(([key]) => key === value)?.[0] ?? '' : ''
+}, { immediate: true })
 watch([admin, status], () => { clear(); void refresh() }, { immediate: true })
 watch(() => realtime.revision, () => { void refresh(true) })
+watch(() => realtime.pendingSummary?.pendingCount, count => {
+  // 热门时段即使漏掉 WebSocket，也能让正在查看待接单列表的员工看到缺少的订单。
+  if (admin.value && status.value === 'PAID' && count !== undefined && !loading.value
+      && (more.value || count !== rows.value.length)) void refresh(true)
+})
+
+function filter(value: OrderStatus | '') {
+  if (!admin.value) status.value = value
+  else void router.replace({ query: { ...route.query, status: value || undefined } })
+}
 
 function destination(id: number) {
   return { name: admin.value ? 'admin-order' : 'order', params: { id } }
@@ -35,8 +49,8 @@ function destination(id: number) {
     </div>
     <PickupRedemption v-if="admin" @redeemed="refresh(true)" />
     <div class="menu-tabs order-tabs" aria-label="订单状态筛选">
-      <button type="button" :class="{ selected: !status }" :aria-pressed="!status" @click="status = ''">全部订单</button>
-      <button v-for="[key, label] in statuses" :key="key" type="button" :class="{ selected: status === key }" :aria-pressed="status === key" @click="status = key">{{ label }}</button>
+      <button type="button" :class="{ selected: !status }" :aria-pressed="!status" @click="filter('')">全部订单</button>
+      <button v-for="[key, label] in statuses" :key="key" type="button" :class="{ selected: status === key }" :aria-pressed="status === key" @click="filter(key)">{{ label }}</button>
     </div>
     <ResourceState v-if="!rows.length" :loading="loading" :error="error" empty="这个状态下暂无订单" @retry="refresh()" />
     <template v-else>

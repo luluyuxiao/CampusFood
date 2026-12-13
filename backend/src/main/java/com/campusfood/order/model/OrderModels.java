@@ -124,6 +124,13 @@ public final class OrderModels {
 
     public record DueOrder(long id, LocalDateTime expireAt) {}
 
+    public record PendingSummaryRow(long pendingCount, long overdueCount, long oldestWaitingSeconds,
+                                    Long overdueOrderId) {}
+
+    public record PendingSummary(long pendingCount, long overdueCount, long oldestWaitingSeconds,
+                                 List<Long> overdueOrderIds, int overdueAfterSeconds,
+                                 int reminderIntervalSeconds, int pollIntervalSeconds) {}
+
     public record Payment(BigDecimal amount, String status, LocalDateTime paidAt, LocalDateTime refundedAt) {
         public boolean refunded() {
             return "REFUNDED".equals(status);

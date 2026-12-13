@@ -22,6 +22,7 @@ import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +59,9 @@ import static com.campusfood.messaging.RocketConfiguration.SALES_GROUP;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "campusfood.demo.enabled=true",
         "campusfood.order.payment-window-seconds=10",
+        "campusfood.order.overdue-after-seconds=60",
+        "campusfood.order.reminder-interval-seconds=60",
+        "campusfood.order.poll-interval-seconds=10",
         "campusfood.order.expiry-scan-ms=300000",
         "campusfood.messaging.outbox-delay-ms=200",
         "campusfood.cache.retry-ms=250"
@@ -96,6 +100,7 @@ class CampusFoodIT {
             .withStartupTimeout(Duration.ofMinutes(3));
     static final String DEMO_PASSWORD = UUID.randomUUID().toString();
     static final String USER_PASSWORD = UUID.randomUUID().toString();
+    private static final String PENDING_SUMMARY = "/admin/orders/pending-summary";
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
@@ -162,9 +167,14 @@ class CampusFoodIT {
             assertThat(order(customer, request).path("id").asLong()).isEqualTo(id);
             assertThat(created.path("total").decimalValue()).isEqualByComparingTo("13.50");
             assertThat(call("GET", "/orders/" + id, stranger, null, null).status()).isEqualTo(404);
+            assertThat(ok("GET", PENDING_SUMMARY, admin, null).get("pendingCount").asLong()).isZero();
 
             assertThat(ok("POST", "/orders/" + id + "/pay", customer, null).path("status").asText()).isEqualTo("PAID");
             assertThat(ok("POST", "/orders/" + id + "/pay/callback", customer, null).path("status").asText()).isEqualTo("PAID");
+            var pending = ok("GET", PENDING_SUMMARY, admin, null);
+            assertThat(pending.get("pendingCount").asLong()).isOne();
+            assertThat(pending.get("overdueCount").asLong()).isZero();
+            assertThat(pending.get("overdueOrderIds").isEmpty()).isTrue();
             assertThat(jdbc.queryForObject("SELECT count(*) FROM payment_record WHERE order_id = ?", Integer.class, id)).isEqualTo(1);
             merchantSocket.expect("NEW_ORDER", id);
             userSocket.expect("NEW_ORDER", id);
@@ -172,6 +182,7 @@ class CampusFoodIT {
             ok("POST", "/orders/" + id + "/urge", customer, null);
             merchantSocket.expect("ORDER_URGED", id);
             transition(id, "ACCEPT");
+            assertThat(ok("GET", PENDING_SUMMARY, admin, null).get("pendingCount").asLong()).isZero();
             userSocket.expect("ORDER_UPDATED", id);
             userSocket.socket.sendClose(WebSocket.NORMAL_CLOSURE, "reload").join();
             transition(id, "READY");
@@ -238,6 +249,31 @@ class CampusFoodIT {
                 SELECT payload FROM message_outbox WHERE event_type='NEW_ORDER' AND business_id=?
                 """, String.class, id);
         Events event = json.readValue(payload, Events.class);
+        // 模拟 Broker 已接收，但进程没有写回 SENT 的持久化现场，让真实中继重发同一事件。
+        await().atMost(Duration.ofSeconds(5)).until(() -> "SENT".equals(jdbc.queryForObject(
+                "SELECT status FROM message_outbox WHERE id=?", String.class, event.id())));
+        var originalAttempts = jdbc.queryForObject("SELECT attempts FROM message_outbox WHERE id=?", Integer.class,
+                event.id());
+        double beforePoints = processed(POINTS_GROUP);
+        double beforeSales = processed(SALES_GROUP);
+        assertThat(jdbc.update("""
+                UPDATE message_outbox SET status='SENDING', lease_token=UUID(),
+                    next_attempt_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE id=? AND status='SENT'
+                """, event.id())).isOne();
+        await().atMost(Duration.ofSeconds(15)).until(() -> processed(POINTS_GROUP) > beforePoints
+                && processed(SALES_GROUP) > beforeSales && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT status='SENT' AND attempts > ? AND lease_token IS NULL
+                FROM message_outbox WHERE id=?
+                """, Boolean.class, originalAttempts, event.id())));
+        assertThat(jdbc.queryForObject("SELECT payload FROM message_outbox WHERE id=?", String.class, event.id()))
+                .isEqualTo(payload);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM points_ledger WHERE order_id=?", Integer.class, id))
+                .isOne();
+        assertThat(jdbc.queryForObject("""
+                SELECT SUM(quantity) FROM merchant_daily_item_sales
+                WHERE merchant_id=? AND item_type='DISH' AND item_id=?
+                """, Long.class, merchantId, dish)).isEqualTo(2L);
+
         // 同一任务两组独立归档，重复归档不应覆盖或增加记录。
         for (String group : List.of(POINTS_GROUP, SALES_GROUP, POINTS_GROUP)) {
             outbox.recordDead(event.id(), event, 5, group, "集成测试归档");
@@ -260,7 +296,9 @@ class CampusFoodIT {
                 """, String.class, id)).isEqualTo(SALES_GROUP);
         assertThat(ok("GET", "/me/points", buyer, null).path("entries").size()).isOne();
 
+        assertThat(ok("GET", PENDING_SUMMARY, admin, null).get("pendingCount").asLong()).isOne();
         transition(id, "REJECT");
+        assertThat(ok("GET", PENDING_SUMMARY, admin, null).get("pendingCount").asLong()).isZero();
         await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
             var wallet = ok("GET", "/me/points", buyer, null);
             assertThat(wallet.path("balance").asLong()).isZero();
@@ -287,6 +325,52 @@ class CampusFoodIT {
     }
 
     @Test
+    void pendingSummaryCountsAllButOnlyListsTheOldestTwentyForCurrentMerchant() {
+        String manager = loginOtherMerchant();
+        long shop = ok("GET", "/auth/me", manager, null).get("merchantId").asLong();
+        String buyer = register();
+        long user = ok("GET", "/auth/me", buyer, null).get("id").asLong();
+        assertThat(call("GET", PENDING_SUMMARY, null, null, null).status()).isEqualTo(401);
+        assertThat(call("GET", PENDING_SUMMARY, buyer, null, null).status()).isEqualTo(403);
+        var empty = ok("GET", PENDING_SUMMARY, manager, null);
+        assertThat(empty.get("pendingCount").asLong()).isZero();
+        assertThat(empty.get("overdueCount").asLong()).isZero();
+        assertThat(empty.get("oldestWaitingSeconds").asLong()).isZero();
+        assertThat(empty.get("overdueOrderIds").isArray()).isTrue();
+        assertThat(empty.get("overdueOrderIds").isEmpty()).isTrue();
+        assertThat(empty.get("overdueAfterSeconds").asInt()).isEqualTo(60);
+        assertThat(empty.get("reminderIntervalSeconds").asInt()).isEqualTo(60);
+        assertThat(empty.get("pollIntervalSeconds").asInt()).isEqualTo(10);
+
+        // 同一支付时间按 ID 排序。最老单故意后插入，另有一笔刚付和多笔已处理的订单。
+        var now = jdbc.queryForObject("SELECT UTC_TIMESTAMP(6)", LocalDateTime.class);
+        var rows = new ArrayList<Object[]>();
+        for (int i = 0; i < 20; i++) {
+            rows.add(new Object[]{user, shop, "tie_" + i, "PAID", now.minusSeconds(60)});
+        }
+        rows.add(new Object[]{user, shop, "oldest", "PAID", now.minusSeconds(120)});
+        rows.add(new Object[]{user, shop, "recent", "PAID", now});
+        for (String status : List.of("PREPARING", "READY", "COMPLETED", "CANCELLED")) {
+            rows.add(new Object[]{user, shop, status, status, now.minusSeconds(300)});
+        }
+        jdbc.batchUpdate("""
+                INSERT INTO orders (user_id, merchant_id, request_key, status, paid_at, subtotal, discount, total,
+                                    remark, created_at, expire_at, updated_at)
+                VALUES (?,?,?,?,?,10,0,10,'',UTC_TIMESTAMP(6)-INTERVAL 6 MINUTE,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))
+                """, rows);
+
+        var result = ok("GET", PENDING_SUMMARY + "?merchantId=" + merchantId, manager, null);
+        assertThat(result.get("pendingCount").asLong()).isEqualTo(22);
+        assertThat(result.get("overdueCount").asLong()).isEqualTo(21);
+        assertThat(result.get("oldestWaitingSeconds").asLong()).isBetween(120L, 179L);
+        var expected = jdbc.queryForList("SELECT id FROM orders WHERE merchant_id=? AND request_key LIKE 'tie%' ORDER BY id LIMIT 19",
+                Long.class, shop);
+        expected.addFirst(jdbc.queryForObject("SELECT id FROM orders WHERE merchant_id=? AND request_key='oldest'", Long.class, shop));
+        assertThat(result.get("overdueOrderIds").valueStream().map(JsonNode::asLong)).containsExactlyElementsOf(expected);
+        assertThat(ok("GET", PENDING_SUMMARY + "?merchantId=" + shop, admin, null)).isEqualTo(empty);
+    }
+
+    @Test
     void employeePermissionsAndSessionRevocationFollowCurrentDatabaseRole() {
         String username = "staff_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         long employeeId = ok("POST", "/admin/employees", admin, Map.of("username", username,
@@ -296,6 +380,7 @@ class CampusFoodIT {
                 "password", USER_PASSWORD, "portal", "ADMIN")).path("accessToken").asText();
         assertThat(ok("GET", "/auth/me", employeeToken, null).path("role").asText()).isEqualTo("STAFF");
         ok("GET", "/admin/orders", employeeToken, null);
+        ok("GET", PENDING_SUMMARY, employeeToken, null);
         long dish = createDish(100);
         String productPath = "/admin/products/DISH/" + dish;
         String ledgerPath = productPath + "/stock-movements";

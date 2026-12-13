@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "test:journey": "node scripts/test-journey.mjs",
     "test:payment-events": "node scripts/test-payment-events.mjs",
+    "test:pending-orders": "node scripts/test-pending-orders.mjs",
     "test:stock-ledger": "node scripts/test-stock-ledger.mjs"
   },
   "dependencies": {

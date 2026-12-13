@@ -193,6 +193,16 @@ export interface OutboxMessage {
   lastError: string | null
 }
 
+export interface PendingSummary {
+  pendingCount: number
+  overdueCount: number
+  oldestWaitingSeconds: number
+  overdueOrderIds: number[]
+  overdueAfterSeconds: number
+  reminderIntervalSeconds: number
+  pollIntervalSeconds: number
+}
+
 export interface OrderEvent {
   eventId: string
   type: 'NEW_ORDER' | 'ORDER_UPDATED' | 'ORDER_URGED'

@@ -38,7 +38,7 @@ sequenceDiagram
 
 - `OrderService.pay` 在本地事务中锁定本人的订单。条件更新使用 MySQL 当前时间复核截止点。支付流水来自订单实付字段，若有锁定券同时核销。通过 `OutboxService.orderNotification` 写一行 NEW_ORDER + PAID。任一步失败都回滚。重复回调读到已有 `paid_at` 就返回现状，包括之后已退款的订单。
 - 事务提交后，HTTP 可以返回。中继与 HTTP 响应在网络上的先后顺序不固定。支付成功只承诺订单、支付流水、用券和本地消息已持久化。积分、统计和设备提醒各自稍后可见。
-- `OutboxRelay.dispatch` 在短事务中用 `FOR UPDATE SKIP LOCKED` 认领，写 30 秒租约。提交后由 `RocketPublisher.publish` 调用 SDK，收到回执再带租约令牌标为 SENT。失联时原事件可重发，指数退避，默认第 8 次耗尽后进入 DEAD。故障发生在发送成功与标记之间时可能重复投递。
+- `OutboxRelay.scan` 预留发送容量后调用 `claim`，以 `FOR UPDATE SKIP LOCKED` 批量认领并写入默认 30 秒的租约。事务提交后由独立线程调用 `RocketPublisher.publish`，收到回执再带租约令牌标为 SENT。失联时原事件可重发，指数退避，默认第 8 次耗尽后进入 DEAD。故障发生在发送成功与标记之间时可能重复投递。[批量投递和租约恢复](08-rocketmq-reliability.md)
 
 ## 2. 一个普通主题的三份订阅
 

@@ -52,6 +52,20 @@ springdoc:
 campusfood:
   messaging:
     endpoints: ${ROCKETMQ_ENDPOINTS:127.0.0.1:${ROCKETMQ_PROXY_PORT:18081}}
+    outbox-delay-ms: ${OUTBOX_IDLE_MS:500}
+    batch-size: ${OUTBOX_BATCH_SIZE:8}
+    lease-seconds: ${OUTBOX_LEASE_SECONDS:30}
+    max-attempts: ${OUTBOX_MAX_ATTEMPTS:8}
+    core-pool-size: ${OUTBOX_CORE_POOL_SIZE:4}
+    maximum-pool-size: ${OUTBOX_MAXIMUM_POOL_SIZE:8}
+    queue-capacity: ${OUTBOX_QUEUE_CAPACITY:16}
+    keep-alive-seconds: ${OUTBOX_KEEP_ALIVE_SECONDS:60}
+    thread-name-prefix: ${OUTBOX_THREAD_NAME_PREFIX:outbox-sender-}
+    metrics-interval-ms: ${OUTBOX_METRICS_INTERVAL_MS:15000}
+  order:
+    overdue-after-seconds: ${ORDER_OVERDUE_AFTER_SECONDS:60}
+    reminder-interval-seconds: ${ORDER_REMINDER_INTERVAL_SECONDS:60}
+    poll-interval-seconds: ${ORDER_POLL_INTERVAL_SECONDS:10}
   coupon:
     rate-window-ms: ${COUPON_RATE_WINDOW_MS:10000}
     rate-max-requests: ${COUPON_RATE_MAX_REQUESTS:5}

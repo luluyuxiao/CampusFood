@@ -78,8 +78,11 @@ function userAction(action: 'pay' | 'cancel' | 'urge') {
 
 function transition(action: Transition) {
   void run('transition', async () => {
+    const token = auth.token
     const endpoint = `${path.value}/transition`
-    await request<Order>(endpoint, { method: 'POST', data: { action, ...(action === 'REJECT' && { reason: reason.value.trim() }) } })
+    const updated = await request<Order>(endpoint, { method: 'POST', data: { action, ...(action === 'REJECT' && { reason: reason.value.trim() }) } })
+    if (token !== auth.token) return
+    if (action === 'ACCEPT' || action === 'REJECT') realtime.checkPending(updated.id)
     rejectVisible.value = false
     ElMessage.success('订单状态已更新')
     await reload(true)
