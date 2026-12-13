@@ -7,6 +7,7 @@ import com.campusfood.catalog.service.CatalogService;
 import com.campusfood.common.RedisKeys;
 import com.campusfood.messaging.model.EventType;
 import com.campusfood.messaging.model.Events;
+import com.campusfood.messaging.service.OutboxService;
 import com.campusfood.messaging.service.RocketPublisher;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -50,6 +51,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static com.campusfood.messaging.RocketConfiguration.POINTS_GROUP;
+import static com.campusfood.messaging.RocketConfiguration.SALES_GROUP;
 
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -117,6 +120,8 @@ class CampusFoodIT {
     @Autowired
     RocketPublisher publisher;
     @Autowired
+    OutboxService outbox;
+    @Autowired
     CatalogCache cache;
     @Autowired
     CatalogService catalog;
@@ -162,6 +167,7 @@ class CampusFoodIT {
             assertThat(ok("POST", "/orders/" + id + "/pay/callback", customer, null).path("status").asText()).isEqualTo("PAID");
             assertThat(jdbc.queryForObject("SELECT count(*) FROM payment_record WHERE order_id = ?", Integer.class, id)).isEqualTo(1);
             merchantSocket.expect("NEW_ORDER", id);
+            userSocket.expect("NEW_ORDER", id);
 
             ok("POST", "/orders/" + id + "/urge", customer, null);
             merchantSocket.expect("ORDER_URGED", id);
@@ -195,6 +201,89 @@ class CampusFoodIT {
             userSocket.socket.abort();
             merchantSocket.socket.abort();
         }
+    }
+
+    @Test
+    void onePaymentFeedsSeparateGroupsAndReplayOnlyTargetsItsOwnArchive() throws Exception {
+        String buyer = register();
+        String stranger = register();
+        String otherAdmin = loginOtherMerchant();
+        long dish = createDish(4);
+        long activity = publishActivity(1);
+        long coupon = ok("POST", "/coupons/activities/" + activity + "/claim", buyer, null).path("id").asLong();
+        ok("PUT", "/cart/items", buyer, Map.of("merchantId", merchantId, "type", "DISH",
+                "productId", dish, "quantity", 2));
+        long id = ok("POST", "/orders", buyer, Map.of("merchantId", merchantId, "couponId", coupon),
+                UUID.randomUUID().toString()).path("id").asLong();
+        long user = jdbc.queryForObject("SELECT user_id FROM orders WHERE id=?", Long.class, id);
+        String path = "/catalog/" + merchantId + "/ranking/today";
+        ok("GET", path, null, null); // 先缓存旧榜，支付后必须能看到新销量
+        ok("POST", "/orders/" + id + "/pay", buyer, null);
+        ok("POST", "/orders/" + id + "/pay/callback", buyer, null);
+        await().atMost(Duration.ofSeconds(25)).untilAsserted(() -> {
+            assertThat(ok("GET", "/me/points", buyer, null).path("balance").asLong()).isEqualTo(25);
+            assertThat(ok("GET", path, null, null).valueStream()
+                    .filter(row -> row.path("product").path("id").asLong() == dish)
+                    .map(row -> row.path("quantity").asInt())).containsExactly(2);
+            assertThat(ok("GET", "/admin/stats/today", admin, null).path("paidOrders").asLong()).isPositive();
+        });
+        assertThat(ok("GET", "/me/points?userId=" + user, stranger, null).path("entries").isEmpty()).isTrue();
+        assertThat(call("GET", "/me/points", admin, null, null).status()).isEqualTo(403);
+        assertThat(call("GET", "/me/points", null, null, null).status()).isEqualTo(401);
+        assertThat(call("GET", "/admin/stats/today", buyer, null, null).status()).isEqualTo(403);
+        assertThat(ok("GET", "/admin/stats/today?merchantId=" + merchantId, otherAdmin, null)
+                .path("paidOrders").asLong()).isZero();
+
+        String payload = jdbc.queryForObject("""
+                SELECT payload FROM message_outbox WHERE event_type='NEW_ORDER' AND business_id=?
+                """, String.class, id);
+        Events event = json.readValue(payload, Events.class);
+        // 同一任务两组独立归档，重复归档不应覆盖或增加记录。
+        for (String group : List.of(POINTS_GROUP, SALES_GROUP, POINTS_GROUP)) {
+            outbox.recordDead(event.id(), event, 5, group, "集成测试归档");
+        }
+        var failures = ok("GET", "/admin/outbox?status=DEAD", admin, null).valueStream()
+                .filter(row -> row.path("businessId").asLong() == id).toList();
+        assertThat(failures).extracting(row -> row.path("consumerGroup").asText())
+                .containsExactlyInAnyOrder(POINTS_GROUP, SALES_GROUP);
+        String failed = failures.stream().filter(row -> row.path("consumerGroup").asText().equals(POINTS_GROUP))
+                .findFirst().orElseThrow().path("id").asText();
+        assertThat(call("POST", "/admin/outbox/" + failed + "/retry", otherAdmin, null, null).status()).isEqualTo(404);
+        double before = processed(POINTS_GROUP);
+        ok("POST", "/admin/outbox/" + failed + "/retry", admin, null);
+        await().atMost(Duration.ofSeconds(15)).until(() -> processed(POINTS_GROUP) > before);
+        assertThat(jdbc.queryForObject("""
+                SELECT target_group FROM message_outbox WHERE business_id=? AND target_group IS NOT NULL
+                """, String.class, id)).isEqualTo(POINTS_GROUP);
+        assertThat(jdbc.queryForObject("""
+                SELECT consumer_group FROM message_dead_letter WHERE business_id=? AND replayed_at IS NULL
+                """, String.class, id)).isEqualTo(SALES_GROUP);
+        assertThat(ok("GET", "/me/points", buyer, null).path("entries").size()).isOne();
+
+        transition(id, "REJECT");
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            var wallet = ok("GET", "/me/points", buyer, null);
+            assertThat(wallet.path("balance").asLong()).isZero();
+            assertThat(wallet.path("entries").size()).isEqualTo(2);
+            assertThat(ok("GET", path, null, null).valueStream()
+                    .noneMatch(row -> row.path("product").path("id").asLong() == dish)).isTrue();
+            assertThat(jdbc.queryForObject("SELECT status FROM sales_order_record WHERE order_id=?",
+                    String.class, id)).isEqualTo("REFUNDED");
+        });
+        // 支付事件换 ID、在退款后晚到，两个业务组都必须保持退款终态。
+        double pointCount = processed(POINTS_GROUP);
+        double salesCount = processed(SALES_GROUP);
+        String lateId = UUID.randomUUID().toString();
+        publisher.publish(lateId, new Events(lateId, EventType.NEW_ORDER, id, merchantId, user, "PAID", Instant.now()));
+        await().atMost(Duration.ofSeconds(15)).until(() ->
+                processed(POINTS_GROUP) > pointCount && processed(SALES_GROUP) > salesCount);
+        assertThat(ok("GET", "/me/points", buyer, null).path("balance").asLong()).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM sales_order_record WHERE order_id=?", String.class, id))
+                .isEqualTo("REFUNDED");
+    }
+
+    private double processed(String group) {
+        return metrics.counter("campusfood.rocket.consume", "group", group, "result", "processed").count();
     }
 
     @Test
@@ -252,6 +341,9 @@ class CampusFoodIT {
         publisher.publish(duplicate.id(), duplicate);
         ok("POST", "/orders/" + id + "/cancel", customer, null);
         assertThat(stock(dish)).isEqualTo(3);
+        assertThat(ok("GET", "/me/points", customer, null).path("entries").isEmpty()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_order_record WHERE order_id=?", Integer.class, id))
+                .isZero();
         assertThat(call("POST", "/orders/" + id + "/pay", customer, null, null).status()).isEqualTo(409);
     }
 

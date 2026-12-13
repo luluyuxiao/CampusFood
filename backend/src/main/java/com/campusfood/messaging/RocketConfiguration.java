@@ -1,5 +1,6 @@
 package com.campusfood.messaging;
 
+import com.campusfood.messaging.model.Events;
 import java.time.Duration;
 import org.apache.rocketmq.client.apis.ClientConfiguration;
 import org.apache.rocketmq.client.apis.ClientException;
@@ -15,6 +16,14 @@ public class RocketConfiguration {
     public static final String TIMEOUT_TOPIC = "campusfood_order_timeout";
     public static final String EVENTS_TOPIC = "campusfood_order_events";
     public static final String CONSUMER_GROUP = "campusfood_order_consumers";
+    public static final String POINTS_GROUP = "campusfood_points_consumers";
+    public static final String SALES_GROUP = "campusfood_sales_consumers";
+    public static final String TARGET_GROUP = "targetGroup";
+
+    public static boolean subscribesTo(String group, Events event) {
+        return CONSUMER_GROUP.equals(group)
+                || ((POINTS_GROUP.equals(group) || SALES_GROUP.equals(group)) && event.affectsSettlement());
+    }
 
     @Bean
     ClientServiceProvider rocketClient() {

@@ -170,6 +170,7 @@ public class OrderService {
         if (row.couponId() != null) {
             assertChanged(orders.useCoupon(row.couponId(), id), "核销订单优惠券", id);
         }
+        // 同一笔 Outbox 事件由通知、积分、销售三个组在提交后独立处理。
         notify(EventType.NEW_ORDER, row, Status.PAID);
         return view(orders.find(id));
     }

@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import PointsLedger from '../components/PointsLedger.vue'
 import { useActions } from '../composables/requests'
 import { useSessionStore } from '../stores/session'
 
@@ -45,5 +46,6 @@ function logout() {
         <RouterLink v-if="auth.staff" :to="{ name: 'admin-overview' }" class="text-action">返回工作台</RouterLink>
       </div>
     </form>
+    <PointsLedger v-if="auth.user?.role === 'USER'" :key="auth.user.id" />
   </section>
 </template>

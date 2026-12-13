@@ -11,6 +11,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 
@@ -122,6 +123,16 @@ public final class OrderModels {
                       LocalDateTime expireAt) {}
 
     public record DueOrder(long id, LocalDateTime expireAt) {}
+
+    public record Payment(BigDecimal amount, String status, LocalDateTime paidAt, LocalDateTime refundedAt) {
+        public boolean refunded() {
+            return "REFUNDED".equals(status);
+        }
+
+        public LocalDate salesDate() {
+            return utc(paidAt).atZone(ZoneId.of("Asia/Shanghai")).toLocalDate();
+        }
+    }
 
     public record DailyOrders(LocalDate date, long orderCount, long completedCount) {}
 

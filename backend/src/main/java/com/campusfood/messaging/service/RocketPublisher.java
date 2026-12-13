@@ -1,7 +1,9 @@
 package com.campusfood.messaging.service;
 
 import static com.campusfood.messaging.RocketConfiguration.EVENTS_TOPIC;
+import static com.campusfood.messaging.RocketConfiguration.TARGET_GROUP;
 import static com.campusfood.messaging.RocketConfiguration.TIMEOUT_TOPIC;
+import static com.campusfood.messaging.RocketConfiguration.subscribesTo;
 
 import com.campusfood.messaging.model.EventType;
 import com.campusfood.messaging.model.Events;
@@ -31,8 +33,12 @@ public class RocketPublisher {
     }
 
     public void publish(String jobId, Events event) {
+        publish(jobId, event, null);
+    }
+
+    public void publish(String jobId, Events event, String targetGroup) {
         try {
-            producer.send(message(jobId, event));
+            producer.send(message(jobId, event, targetGroup));
             meters.counter("campusfood.rocket.publish", "result", "sent").increment();
         } catch (JsonProcessingException | ClientException | RuntimeException exception) {
             meters.counter("campusfood.rocket.publish", "result", "failed").increment();
@@ -40,9 +46,15 @@ public class RocketPublisher {
         }
     }
 
-    private Message message(String jobId, Events event) throws JsonProcessingException {
+    private Message message(String jobId, Events event, String targetGroup) throws JsonProcessingException {
         var builder = client.newMessageBuilder().setKeys(event.id()).addProperty("outboxId", jobId)
                 .setTag(event.type().name()).setBody(json.writeValueAsBytes(event));
+        if (targetGroup != null) {
+            if (!subscribesTo(targetGroup, event)) {
+                throw new IllegalArgumentException("重放消费组与事件类型不匹配");
+            }
+            builder.addProperty(TARGET_GROUP, targetGroup);
+        }
         if (event.type() == EventType.ORDER_TIMEOUT) {
             // RocketMQ 用毫秒，MySQL 用微秒。向上取整，避免截断使检查提前。
             var at = event.executeAt().truncatedTo(ChronoUnit.MILLIS);

@@ -164,10 +164,28 @@ export interface Stats {
   popular: Array<{ name: string; quantity: number }>
 }
 
+export interface Points {
+  balance: number
+  entries: Array<{ id: number; orderId: number; delta: number; reason: 'PAYMENT' | 'REFUND'; createdAt: string }>
+}
+
+export interface RankedProduct {
+  product: Product
+  quantity: number
+}
+
+export interface TodayStats {
+  date: string
+  revenue: number
+  paidOrders: number
+  popular: RankedProduct[]
+}
+
 export interface OutboxMessage {
   id: string
   businessId: number
   eventType: string
+  consumerGroup: string | null
   status: string
   attempts: number
   nextAttemptAt: string | null

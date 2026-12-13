@@ -52,7 +52,8 @@ public class OutboxRelay {
                 continue;
             }
             try {
-                publisher.publish(lease.job().id(), json.readValue(lease.job().payload(), Events.class));
+                publisher.publish(lease.job().id(), json.readValue(lease.job().payload(), Events.class),
+                        lease.job().targetGroup());
             } catch (JsonProcessingException exception) {
                 failed(lease, OutboxStatus.DEAD, 0, "本地消息格式无效");
                 continue;

@@ -12,15 +12,31 @@
 
 例如 12:00 下单，数据库记录 12:15 到期。中继于 12:03 恢复后仍以 12:15 为投递时刻。重投沿用信封中的事件 ID 作为 RocketMQ key。人工重放消费失败的任务会产生新 Outbox 行，保留原事件 ID 和截止时间。
 
+## 一条订单事件，三个独立消费组
+
+| 组名 | 订阅 | 处理逻辑 |
+|---|---|---|
+| `campusfood_order_consumers` | 普通订单事件和定时主题的全部 Tag | 到期检查，或核对订单并推送最新状态 |
+| `campusfood_points_consumers` | 普通主题，Tag 为 NEW_ORDER 或 ORDER_UPDATED | 核对支付流水，记录积分收入和退款扣回 |
+| `campusfood_sales_consumers` | 同上 | 更新订单统计状态、原支付日净额、有效支付单量和各 SKU 销量 |
+
+`MessageConsumers.connect` 分别注册 PushConsumer，连接失败的组独立重试建连。普通消息使用事件类型作 Tag。两个新组再通过 `Events.affectsSettlement()` 筛选 NEW_ORDER + PAID 和 ORDER_UPDATED + CANCELLED。未支付取消没有支付流水，两组都跳过。各组分别提交消费结果，支付事务只写一次 NEW_ORDER。详见[支付、退款和乱序处理](17-payment-events.md)。
+
 ## 消费失败处理
 
-消费者返回 `FAILURE` 触发 Broker 重投。有效业务消息第 5 次处理仍失败时，消费者先将事件、商家和尝试次数写入 `message_dead_letter`，事务提交后确认。归档使用由当前 Outbox 行 ID 派生的唯一键，确认丢失后重复归档只会保留一条。归档写入失败会继续请求 Broker 重试。消费者组配置 16 次重试，超过 Broker 重试预算或无法解析归属的消息最终进入该组的 Broker 死信队列，需运维检查。
+消费者在 Spring 事务代理成功返回后确认业务处理。失败返回 `FAILURE` 触发本组重投。有效业务消息第 5 次仍失败，`OutboxService.recordDead` 用独立事务记录原信封、商家、消费者组、尝试次数和脱敏原因。归档提交成功后才确认。归档写入失败继续请求重试。每组配置 16 次 Broker 重试，超过预算或无法解析归属的消息最终进入该组的 Broker 死信队列，需运维检查。可用 `campusfood.rocket.consume` 的 `group` 和 `result=processed/archived` 标签区分各组处理情况。
 
-在商家后台「消息补偿」查看 `DEAD`。管理员重放发送失败任务时会重置本商家的任务。对于消费归档，服务锁定本商家的待重放行，在同一事务内插入新的 Outbox 行并记录重放时间。旧版优惠券消息保留在历史表中，切换前用旧版本对账完毕。[旧版领券切换步骤](06-coupon-seckill.md)
+归档主键由 Outbox 任务 ID 与组名派生。原订单组沿用旧的 `rocket:<任务ID>` 命名空间，新组使用 `rocket:<组名>:<任务ID>`。同一组重投确认丢失时只保留一条归档，积分组和销售组同时失败可以分别修复。重放会产生新任务 ID，让再次失败有独立的归档记录。
+
+管理员进入本店「消息补偿」选择「失败待补偿」，先修复故障，再根据环节操作。
+
+- **发送失败**。管理员重新投递原任务，重置尝试次数并保留原目标范围。
+- **消费失败**。点击「仅重放本组」。服务锁定本店尚未重放的归档，将 `consumer_group` 复制到新 Outbox 的 `target_group`，在同一事务内记录重放时间和新任务 ID。发布器保留事件 ID 并设置 `targetGroup` 消息属性。订阅同一主题的其他组可能收到消息，校验后直接跳过，避免再次推送或计账。
+- **核对结果**。`SENT` 表示 Broker 已确认接收。继续查业务表和该组的新归档，确认处理结果。旧版优惠券消息保留在历史表中，切换前用旧版本对账完毕。[旧版领券切换步骤](06-coupon-seckill.md)
 
 ## 本地部署与故障验证
 
-单节点使用 Apache RocketMQ 5.3.3 NameServer、Broker 和独立的 gRPC Proxy。Proxy 使用 CLUSTER 模式，路由保留客户端访问的主机与映射端口，供 Compose 网络和本机 IDEA 共用。初始化脚本设置两个主题的消息类型与队列数，并创建 `campusfood_order_consumers` 消费组。数据库逾期扫描独立运行。应用可在 Broker 不可用时受理订单并累积待投递记录，连接恢复后，消费者会重新订阅，Outbox 重试按原截止时间投递。[部署命令](12-deployment-guide.md) · [RocketMQ 定时消息](https://rocketmq.apache.org/docs/featureBehavior/02delaymessage/)
+单节点使用 Apache RocketMQ 5.3.3 NameServer、Broker 和独立的 gRPC Proxy。Proxy 使用 CLUSTER 模式，路由保留客户端访问的主机与映射端口，供 Compose 网络和本机 IDEA 共用。`deploy/rocketmq/init.sh` 设置两个主题的消息类型与队列数，并配置上述三个消费组。数据库逾期扫描独立运行。应用可在 Broker 不可用时受理订单并累积待投递记录，连接恢复后，消费者会重新订阅，Outbox 重试按原截止时间投递。[部署命令](12-deployment-guide.md) · [RocketMQ 定时消息](https://rocketmq.apache.org/docs/featureBehavior/02delaymessage/)
 
 ```bash
 mvn -f backend/pom.xml -Dtest=RocketPublisherTest,MessageConsumersTest test

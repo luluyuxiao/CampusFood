@@ -7,6 +7,7 @@ import com.campusfood.order.model.OrderModels.DueOrder;
 import com.campusfood.order.model.OrderModels.OrderDetailRow;
 import com.campusfood.order.model.OrderModels.OrderDraft;
 import com.campusfood.order.model.OrderModels.OrderRow;
+import com.campusfood.order.model.OrderModels.Payment;
 import com.campusfood.order.model.OrderModels.PickupRow;
 import com.campusfood.order.model.OrderModels.Popular;
 import com.campusfood.order.model.OrderModels.PricedLine;
@@ -136,6 +137,9 @@ public interface OrderMapper {
             SELECT id, CONCAT('LOCAL-', id), total, 'SUCCEEDED', paid_at FROM orders WHERE id = #{id} AND status = 'PAID'
             """)
     int recordPayment(long id);
+
+    @Select("SELECT amount, status, paid_at, refunded_at FROM payment_record WHERE order_id = #{id} FOR UPDATE")
+    Payment lockPayment(long id);
 
     @Update("""
             UPDATE payment_record SET status = 'REFUNDED', refunded_at = UTC_TIMESTAMP(6)

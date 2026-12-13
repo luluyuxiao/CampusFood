@@ -1,5 +1,31 @@
 # 开发进度
 
+## 支付后的积分、销售和双端通知 · 2026 年 12 月 13 日
+
+在 `main` 的 `7b5bbc4` 上增量开发。支付和拒单沿用原订单事务及两种普通事件，由订单、积分、销售三个 RocketMQ 组分别处理。V6 回填历史数据，商家可按消费组补偿失败任务。[设计和类调用关系](17-payment-events.md) · [API](api-contract.md#积分与销售统计) · [停写升级与核验 SQL](12-deployment-guide.md#从-v5-升级支付统计)
+
+| 改动范围 | 实际验证 |
+|---|---|
+| `order/service/PaymentLookup`、`points/`、`sales/`、`V6__payment_projections.sql` | MySQL 8.0.44 上从含成功支付、已退款订单及历史重放的 V5 迁移。覆盖重复并发处理、退款先到、跨日冲回、第二个 SKU 写失败整组回滚和重试、未支付取消、归属校验、21 条流水取最近 20 条 |
+| `RankingService`、`RankingCache` | MySQL、Redis 和 Redisson 验证榜单重建、同 ID 菜品和套餐区分、稳定排名、下架补位、跨店隔离及回填期间失效。另在隔离 Compose 实际停止 Redis，公开榜单仍返回 DISH:2 售出 1 份，恢复后接口和 ZSet 分数一致 |
+| `messaging/`、`OrderSocket`、`compose.yaml`、`deploy/rocketmq/init.sh` | 实际 Broker 接收原支付事件与定向重放。已有两个主题和三个组重复初始化成功。集成测试还验证同一任务两组分别归档、跨商家不可重放、退款后换新事件 ID 到达、超时关单、Broker 暂停及恢复 |
+| Vue 的个人信息、菜单、经营概览、订单、消息补偿 | `npm --prefix frontend run build` 通过。Chrome 执行两次 `test:payment-events` 和一次 `test:journey`，另从消息补偿页面重放销售组 |
+
+全量 `mvn -f backend/pom.xml verify` 通过 **12 项单元测试、49 项集成测试**，失败、错误、跳过均为 0。集成测试按类分别为 OrderMySqlIT 15、PaymentProjectionMySqlIT 6、RankingIT 3、CouponClaimsMysqlIT 10、CouponRedisIT 7、CampusFoodIT 8。
+
+### 小样本页面、故障与数据库核验
+
+在独立 Compose 项目中运行 MySQL、Redis、RocketMQ，宿主机运行后端 JAR、Vite 和 Chrome。以下订单号只对应这套验证库。
+
+| 订单 | 操作 | 查到的结果 |
+|---|---|---|
+| #1、#2 | 每单买两份番茄牛腩饭，原价 45.60 元减券 5 元。第二次主动延迟 HTTP 回执，让 WebSocket 先到 | 每单 +40 分，净额 +40.60 元，有效单量 +1，销量 +2。两台学生会话和商家收到相同事件 ID，付款页只提示一次。拒单各产生 −40 分，日汇总与榜单恢复原值 |
+| #3 | 在隔离库临时让本单积分写入违反检查约束，保留真实 RocketMQ 重试。移除故障后从管理员 API 只重放积分组 | 第 5 次失败归档，销售仍正常记录 22.80 元。重放增加 22 分，销售仍只有一笔。拒单后 −22 分，销售冲回 |
+| #4 | 单独阻止本单销售记录写入，等待失败归档。移除故障后在 Chrome 点击「仅重放本组」 | 积分先到账 22 分。销售组第 5 次失败归档，重放补齐本单销售，积分仍只有一笔。拒单后冲回 |
+| #5 | 老流程领券、购买一份、实付 17.80 元，接单、制作完成、收到 READY，双窗口通过二维码截图和粘贴凭据同时核销 | 一次成功、一次已取餐。订单 COMPLETED，支付 SUCCEEDED，销售 COUNTED，积分 +17 |
+
+直接查库得到 5 笔支付流水、5 条订单统计记录，其中 4 条 REFUNDED、1 条 COUNTED。净积分 17、净营业额 17.80 元、有效支付单量 1、商品销量 1，均与支付流水和明细独立汇总相符。两条消费归档各有已发送的定向任务，目标组与原组相同，原事件 ID 保留。故障约束已移除。未改动原开发库，未在真实存量库执行升级，未进行多节点故障演练、压力测试或性能对照。
+
 ## 午餐券的两级限流和售罄重试 · 2026 年 12 月 13 日
 
 | 改动文件 | 作用 |

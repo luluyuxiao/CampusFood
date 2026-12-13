@@ -2,7 +2,7 @@ import { onScopeDispose, watch } from 'vue'
 import { ElNotification } from 'element-plus'
 import { request } from '../http'
 import { orderLabels } from '../format'
-import type { OrderEvent } from '../models'
+import type { Order, OrderEvent } from '../models'
 import { useRealtimeStore } from '../stores/realtime'
 import { useSessionStore } from '../stores/session'
 
@@ -19,6 +19,7 @@ export function useOrderConnection() {
   let generation = 0
   let lastPong = 0
   const seen = new Set<string>()
+  const checking = new Map<number, AbortController>()
 
   function stop() {
     generation++
@@ -29,6 +30,8 @@ export function useOrderConnection() {
     handshake = undefined
     socket?.close()
     socket = undefined
+    for (const controller of checking.values()) controller.abort()
+    checking.clear()
     realtime.connected = false
   }
 
@@ -57,8 +60,29 @@ export function useOrderConnection() {
       if (!first.done) seen.delete(first.value)
     }
     realtime.receive(event)
-    if (event.type === 'NEW_ORDER' && auth.staff) {
+    if (event.type === 'ORDER_UPDATED' && auth.staff) return
+    void notify(event)
+  }
+
+  async function notify(event: OrderEvent) {
+    // 按最新订单状态决定是否弹窗，避免退款后又提示付款成功、商家接单后又催接单。
+    checking.get(event.orderId)?.abort()
+    const controller = new AbortController()
+    checking.set(event.orderId, controller)
+    let order: Order
+    try {
+      order = await request<Order>(`${auth.staff ? '/admin' : ''}/orders/${event.orderId}`, { signal: controller.signal })
+    } catch {
+      // 查询失败时保留原有列表、详情的定期补拉，不显示未经校验的消息。
+      return
+    } finally {
+      if (checking.get(event.orderId) === controller) checking.delete(event.orderId)
+    }
+    if (controller.signal.aborted || event.status !== order.status) return
+    if (event.type === 'NEW_ORDER' && auth.staff && order.status === 'PAID') {
       ElNotification({ title: '收到新订单', message: `订单 #${event.orderId} 已付款，请及时接单。`, type: 'success' })
+    } else if (event.type === 'NEW_ORDER' && !auth.staff && order.status === 'PAID' && realtime.firstPaymentNotice(order.id)) {
+      ElNotification({ title: '支付成功', message: `订单 #${order.id} 已付款，等待商家接单。`, type: 'success' })
     } else if (event.type === 'ORDER_URGED' && auth.staff) {
       ElNotification({ title: '用户催单', message: `请查看订单 #${event.orderId} 的制作进度。`, type: 'warning' })
     } else if (event.type === 'ORDER_UPDATED' && !auth.staff && event.status) {
@@ -121,7 +145,7 @@ export function useOrderConnection() {
   watch(() => auth.token, () => {
     stop()
     seen.clear()
-    realtime.lastEvent = undefined
+    realtime.resetNotices()
     attempts = 0
     void connect()
   }, { immediate: true })

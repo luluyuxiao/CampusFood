@@ -145,6 +145,24 @@ ul, ol { margin: 0; padding: 0; }
 .merchant-picker .el-select { width: 178px; max-width: 100%; }
 .merchant-address { display: block; color: #506655; font-size: .75rem; overflow-wrap: anywhere; }
 
+.hot-section { margin-top: 24px; }
+.hot-section .panel-heading { min-height: 34px; margin-bottom: 10px; }
+.hot-section h2 .el-icon { color: #ae6221; }
+.hot-section .icon-button { color: var(--green); background: var(--green-light); }
+.hot-section .icon-button:disabled { opacity: .45; }
+.hot-list { display: flex; gap: 12px; overflow-x: auto; list-style: none; scroll-snap-type: x mandatory; scrollbar-width: thin; padding-block: 2px 7px; }
+.hot-list li { position: relative; flex: 0 0 max(258px, calc((100% - 36px) / 4)); min-width: 0; padding: 10px; scroll-snap-align: start; }
+.hot-list a { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; column-gap: 12px; }
+.hot-list .food-photo { width: 84px; height: 84px; grid-row: span 3; border-radius: 11px; }
+.hot-list .rank { position: absolute; top: 10px; left: 10px; width: 24px; color: #fff; background: var(--green); border-radius: 10px 0 9px; }
+.hot-list li:nth-child(-n+3) .rank { background: #a65320; }
+.hot-list strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .96rem; }
+.hot-list a:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+.hot-list a > small { color: var(--muted); font-size: .79rem; }
+.hot-list .price { font-size: 1.06rem; padding-right: 36px; }
+.hot-list .add-button { position: absolute; bottom: 10px; right: 10px; padding: 0; }
+.hot-list .add-button small { font-size: .72rem; }
+@media (prefers-reduced-motion: no-preference) { .hot-list { scroll-behavior: smooth; } }
 .menu-section { margin-top: 34px; }
 .menu-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 17px; }
 .menu-heading h2 { font-size: clamp(1.55rem, 2.6vw, 2.03rem); letter-spacing: -.05em; }
@@ -235,6 +253,17 @@ ul, ol { margin: 0; padding: 0; }
 .profile-identity { display: flex; align-items: center; gap: 11px; margin-bottom: 10px; }
 .profile-identity .avatar { width: 49px; height: 49px; font-size: 1.15rem; }
 .profile-identity p { font-size: .84rem; }
+.points-panel { margin-top: 16px; padding: 21px; }
+.points-balance { margin-bottom: 20px; padding: 12px 17px; border-radius: 12px; color: var(--green-dark); background: var(--green-light); }
+.points-balance strong { margin-right: 3px; font-size: 2rem; font-variant-numeric: tabular-nums; }
+.points-balance p, .points-list time, .points-panel > p { font-size: .83rem; }
+.points-list { list-style: none; }
+.points-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 12px; border-top: 1px solid var(--subtle); font-size: .92rem; }
+.points-list a { margin-left: 10px; }
+.points-list time { display: block; margin-top: 3px; }
+.points-list li > strong { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.points-list .credit { color: var(--green); }
+.points-list .debit { color: var(--danger); }
 
 .coupon-title .section-icon { margin-bottom: 10px; }
 .ticket-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 13px; }
@@ -334,6 +363,12 @@ ul, ol { margin: 0; padding: 0; }
 .metric-blue { background: #e3ebeb; color: #365e65; }
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 13px; margin-top: 13px; }
 .chart-panel, .popular-panel { padding: 16px; }
+.today-metrics { display: flex; flex-direction: column; gap: 18px; justify-content: space-between; padding: 20px; color: #fffdf5; background: var(--green-dark); }
+.today-metrics time, .today-metrics p { font-size: .8rem; color: #daebd5; }
+.today-metrics dl { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 12px; font-size: .86rem; }
+.today-metrics dd { margin: 3px 0 0; font-size: clamp(1.5rem, 2.4vw, 2.1rem); font-weight: 760; font-variant-numeric: tabular-nums; }
+.today-summary .popular-list { max-height: 165px; overflow-y: auto; }
+.range-heading { margin-top: 26px; }
 .chart-scroll { overflow-x: auto; }
 .bar-chart { display: flex; gap: 8px; min-width: max-content; padding: 3px 4px 8px; list-style: none; }
 .bar-chart li { display: grid; flex: 1 0 26px; gap: 5px; min-width: 26px; justify-items: center; }
@@ -380,6 +415,11 @@ ul, ol { margin: 0; padding: 0; }
   .hero-cta { margin-top: 13px; }
   .hero-photo { min-height: clamp(150px, 46vw, 260px); }
   .menu-page { padding-top: 14px; }
+  .hot-section { margin-top: 16px; }
+  .hot-section .actions-row { gap: 4px; }
+  .hot-section .panel-heading .muted { display: none; }
+  .hot-list li { flex-basis: min(100%, 280px); }
+  .points-panel { padding: 15px; }
   .menu-section { margin-top: 22px; }
   .menu-heading { align-items: center; gap: 8px; }
   .menu-heading p { font-size: .77rem; }

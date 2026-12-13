@@ -21,7 +21,7 @@ public interface OutboxMapper {
     void insert(@Param("id") String id, @Param("event") Events event, @Param("payload") String payload);
 
     @Select("""
-            SELECT id, payload, attempts
+            SELECT id, payload, attempts, target_group
             FROM message_outbox
             WHERE event_type <> 'COUPON_CLAIM' AND status IN ('PENDING', 'SENDING') AND next_attempt_at <= UTC_TIMESTAMP(6)
             ORDER BY next_attempt_at, id
@@ -52,7 +52,8 @@ public interface OutboxMapper {
 
     @Select("""
             <script>
-            SELECT id, business_id, event_type, status, attempts, next_attempt_at, created_at, last_error
+            SELECT id, business_id, event_type, status, attempts, next_attempt_at, created_at, last_error,
+                   target_group AS consumer_group
             FROM message_outbox
             WHERE merchant_id = #{merchantId}
             <if test="status != null">AND status = #{status}</if>
@@ -71,17 +72,19 @@ public interface OutboxMapper {
     int retry(@Param("id") String id, @Param("merchantId") long merchantId);
 
     @Insert("""
-            INSERT INTO message_dead_letter (id, event_id, business_id, merchant_id, event_type, payload, attempts, last_error)
+            INSERT INTO message_dead_letter (id, event_id, business_id, merchant_id, event_type, payload,
+                                             attempts, last_error, consumer_group)
             VALUES (#{generation}, #{event.id}, #{event.businessId}, #{event.merchantId}, #{event.type}, #{payload},
-                #{attempts}, '消费未完成，已进入死信处理')
+                #{attempts}, #{reason}, #{consumerGroup})
             ON DUPLICATE KEY UPDATE id = message_dead_letter.id
             """)
     void recordDead(@Param("generation") String generation, @Param("event") Events event,
-                    @Param("payload") String payload, @Param("attempts") int attempts);
+                    @Param("payload") String payload, @Param("attempts") int attempts,
+                    @Param("consumerGroup") String consumerGroup, @Param("reason") String reason);
 
     @Select("""
             SELECT id, business_id, event_type, 'DEAD' AS status, attempts, created_at AS next_attempt_at,
-                created_at, last_error
+                created_at, last_error, consumer_group
             FROM message_dead_letter
             WHERE merchant_id = #{merchantId} AND replayed_at IS NULL
             ORDER BY created_at DESC, id DESC LIMIT #{limit}
@@ -96,8 +99,8 @@ public interface OutboxMapper {
     String lockDead(@Param("id") String id, @Param("merchantId") long merchantId);
 
     @Insert("""
-            INSERT INTO message_outbox (id, business_id, merchant_id, event_type, payload)
-            SELECT #{jobId}, business_id, merchant_id, event_type, payload FROM message_dead_letter
+            INSERT INTO message_outbox (id, business_id, merchant_id, event_type, payload, target_group)
+            SELECT #{jobId}, business_id, merchant_id, event_type, payload, consumer_group FROM message_dead_letter
             WHERE id = #{id} AND merchant_id = #{merchantId}
             """)
     void replayDead(@Param("id") String id, @Param("merchantId") long merchantId, @Param("jobId") String jobId);
@@ -108,8 +111,8 @@ public interface OutboxMapper {
             """)
     void markReplayed(@Param("id") String id, @Param("merchantId") long merchantId, @Param("jobId") String jobId);
 
-    record Job(String id, String payload, int attempts) {}
+    record Job(String id, String payload, int attempts, String targetGroup) {}
 
     record Entry(String id, long businessId, String eventType, OutboxStatus status, int attempts,
-                 LocalDateTime nextAttemptAt, LocalDateTime createdAt, String lastError) {}
+                 LocalDateTime nextAttemptAt, LocalDateTime createdAt, String lastError, String consumerGroup) {}
 }

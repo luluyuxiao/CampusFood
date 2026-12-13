@@ -92,6 +92,7 @@ services:
     image: apache/rocketmq:5.3.3
     environment:
       NAMESRV_ADDR: namesrv:9876
+      ROCKETMQ_CONSUMER_RETRIES: "16"
       _JAVA_OPTIONS: "-Xms64m -Xmx128m -Xmn32m -XX:ActiveProcessorCount=2"
     volumes:
       - ./deploy/rocketmq/init.sh:/tmp/init.sh:ro

@@ -10,9 +10,11 @@ import { countdown, dateTime, money, orderLabels, orderTones, remaining } from '
 import { request } from '../http'
 import type { Order, OrderItem, OrderStatus, Review, Transition } from '../models'
 import { useRealtimeStore } from '../stores/realtime'
+import { useSessionStore } from '../stores/session'
 
 const route = useRoute()
 const realtime = useRealtimeStore()
+const auth = useSessionStore()
 const now = useClock()
 const admin = computed(() => route.name === 'admin-order')
 const id = computed(() => Number(route.params.id))
@@ -57,13 +59,17 @@ async function confirm(message: string, title: string, label: string) {
 
 function userAction(action: 'pay' | 'cancel' | 'urge') {
   void run(action, async () => {
+    const token = auth.token
     const endpoint = `${path.value}/${action}`
     if (action === 'pay' && !await confirm(`确认模拟支付 ¥${money(order.value?.total || 0)}？此操作仅生成本地模拟流水。`, '模拟支付', '确认模拟支付')) return
     if (action === 'cancel' && !await confirm('确认取消这笔待支付订单？预留库存将释放。', '取消订单', '确认取消')) return
     try {
       const updated = await request<Order>(endpoint, { method: 'POST' })
-      if (action === 'pay' && updated.status === 'CANCELLED') ElMessage.info(updated.cancelReason || '订单已取消')
-      else ElMessage.success({ pay: '模拟支付成功', cancel: '订单已取消', urge: '已向餐厅发送催单提醒' }[action])
+      if (token !== auth.token) return
+      if (action === 'pay') {
+        if (updated.status === 'CANCELLED') ElMessage.info(updated.cancelReason || '订单已取消')
+        else if (realtime.firstPaymentNotice(updated.id)) ElMessage.success('模拟支付成功')
+      } else ElMessage.success(action === 'cancel' ? '订单已取消' : '已向餐厅发送催单提醒')
     } finally {
       await reload(true)
     }

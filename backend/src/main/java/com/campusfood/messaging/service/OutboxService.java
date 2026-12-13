@@ -1,6 +1,7 @@
 package com.campusfood.messaging.service;
 
 import com.campusfood.common.DomainException;
+import com.campusfood.messaging.RocketConfiguration;
 import com.campusfood.messaging.mapper.OutboxMapper;
 import com.campusfood.messaging.model.EventType;
 import com.campusfood.messaging.model.Events;
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -74,23 +76,27 @@ public class OutboxService {
         if (mapper.lockDead(id, merchantId) == null) {
             throw DomainException.notFound("OUTBOX_NOT_RETRYABLE", "没有可补偿的失败消息");
         }
-        // 生成新的投递任务，消息体仍保留原事件 ID。补偿任务与已处理标记一同提交。
+        // 从锁定的失败记录复制目标消费组，不能由客户端指定。新任务和已重放标记一同提交。
         String jobId = UUID.randomUUID().toString();
         mapper.replayDead(id, merchantId, jobId);
         mapper.markReplayed(id, merchantId, jobId);
     }
 
     @Transactional
-    public void recordDead(String generation, Events event, int deliveryAttempt) {
-        mapper.recordDead(generation, event, payload(event), deliveryAttempt);
+    public void recordDead(String jobId, Events event, int deliveryAttempt, String consumerGroup, String reason) {
+        // 旧订单组的历史归档保持原主键。新组独立去重，重放沿用事件 ID 但会获得新的任务 ID。
+        String source = RocketConfiguration.CONSUMER_GROUP.equals(consumerGroup)
+                ? "rocket:" + jobId : "rocket:" + consumerGroup + ":" + jobId;
+        String generation = UUID.nameUUIDFromBytes(source.getBytes(StandardCharsets.UTF_8)).toString();
+        mapper.recordDead(generation, event, payload(event), deliveryAttempt, consumerGroup, reason);
     }
 
     public record EntryView(String id, long businessId, String eventType, OutboxStatus status, int attempts,
-                            Instant nextAttemptAt, Instant createdAt, String lastError) {
+                            Instant nextAttemptAt, Instant createdAt, String lastError, String consumerGroup) {
         static EntryView from(OutboxMapper.Entry entry) {
             return new EntryView(entry.id(), entry.businessId(), entry.eventType(), entry.status(), entry.attempts(),
                     entry.nextAttemptAt().toInstant(ZoneOffset.UTC), entry.createdAt().toInstant(ZoneOffset.UTC),
-                    entry.lastError());
+                    entry.lastError(), entry.consumerGroup());
         }
     }
 }

@@ -8,6 +8,7 @@ import { request } from '../../http'
 import { useActions, useResource } from '../../composables/requests'
 import { useSessionStore } from '../../stores/session'
 import { useShopStore } from '../../stores/shop'
+import DailyRanking from '../../components/DailyRanking.vue'
 import FoodPhoto from '../../components/FoodPhoto.vue'
 import MerchantPicker from '../../components/MerchantPicker.vue'
 import MiniCart from '../../components/MiniCart.vue'
@@ -83,6 +84,9 @@ function add(product: Product) {
       </div>
       <FoodPhoto src="/food/hero.jpg" alt="照烧鸡腿饭，搭配蔬菜和鸡蛋" eager class="hero-photo" />
     </section>
+
+    <DailyRanking v-if="shop.merchant" :key="shop.merchant.id" :merchant-id="shop.merchant.id"
+      :busy="shop.cartWriting || shop.cartLoading || !!shop.cartError" @add="add" />
 
     <section id="menu-list" class="menu-section" aria-labelledby="menu-heading">
       <div class="menu-heading">

@@ -120,7 +120,7 @@ public class OrderSocket extends TextWebSocketHandler {
             Event event = json.readValue(message.getBody(), Event.class);
             TextMessage notice = new TextMessage(json.writeValueAsString(
                     new Notice(event.eventId(), event.type(), event.orderId(), event.status())));
-            if ("ORDER_UPDATED".equals(event.type())) {
+            if ("ORDER_UPDATED".equals(event.type()) || "NEW_ORDER".equals(event.type())) {
                 dispatch(new Audience(false, event.userId()), notice);
             }
             if ("NEW_ORDER".equals(event.type()) || "ORDER_URGED".equals(event.type()) || "ORDER_UPDATED".equals(event.type())) {

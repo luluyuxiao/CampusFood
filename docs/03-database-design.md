@@ -14,6 +14,11 @@ erDiagram
     USER ||--o{ ORDERS : places
     ORDERS ||--|{ ORDER_DETAIL : records
     ORDERS ||--o| PAYMENT_RECORD : settles
+    ORDERS ||--o{ POINTS_LEDGER : earns
+    USER ||--o{ POINTS_LEDGER : owns
+    ORDERS ||--o| SALES_ORDER_RECORD : accounts
+    MERCHANT ||--o{ MERCHANT_DAILY_SALES : totals
+    MERCHANT ||--o{ MERCHANT_DAILY_ITEM_SALES : ranks
     ORDER_DETAIL ||--o| REVIEW : receives
     MERCHANT ||--o{ COUPON_ACTIVITY : publishes
     COUPON_ACTIVITY ||--o{ USER_COUPON : issues
@@ -36,6 +41,11 @@ erDiagram
 | `orders(status,expire_at,id)` | 找到待支付的过期订单，扫描按截止时间和主键定位 |
 | `orders(merchant_id,created_at)`、`orders(merchant_id,paid_at)` | 分别统计下单日期与实际收款日期 |
 | `order_detail(order_id,item_type,item_id)`、`payment_record(order_id)` 唯一 | 按订单读明细，单订单只有一条本地支付流水 |
+| `points_ledger(order_id,reason)` 唯一，`(user_id,created_at DESC,id DESC)` | 每单至多一笔 PAYMENT 和一笔 REFUND，按用户聚合余额并查最近 20 条 |
+| `sales_order_record(order_id)` 主键，`(merchant_id,sales_date,status)` | 一笔订单只统计一次，保留原始实付、营业日和 COUNTED / REFUNDED 状态 |
+| `merchant_daily_sales(merchant_id,sales_date)` 主键 | 商家单日净额 DECIMAL(22,2) 和有效支付单量，同一事务更新 |
+| `merchant_daily_item_sales(merchant_id,sales_date,item_type,item_id)` 主键 | SKU 销量，另有商家、日期、销量降序、类型和 ID 降序的覆盖索引 |
+| `message_dead_letter.consumer_group`、`message_outbox.target_group` | 归档主键由投递任务与组派生，定向重放保留目标组。原始投递的目标组为空 |
 | `review(order_detail_id)` 唯一，公开读取组合索引 | 一个已完成订单明细一次评价，按商家、商品和可见性取最近评价 |
 | `user_coupon(activity_id,user_id)` 唯一 | 同一活动每人仅一张，支持重试按唯一键查回用户券 |
 | `coupon_claim_request.request_id` 主键 | 旧异步申请按 ID 和归属只读查询，新领取直接返回用户券 |

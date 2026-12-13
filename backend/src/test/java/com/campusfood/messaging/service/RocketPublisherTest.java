@@ -50,5 +50,22 @@ class RocketPublisherTest {
         verify(producer).send(message.capture());
         assertThat(message.getValue().getTopic()).isEqualTo(RocketConfiguration.EVENTS_TOPIC);
         assertThat(message.getValue().getDeliveryTimestamp()).isEmpty();
+        assertThat(message.getValue().getProperties()).doesNotContainKey(RocketConfiguration.TARGET_GROUP);
+    }
+
+    @Test
+    void replayKeepsBusinessKeyAndRestrictsDeliveryToTheArchivedGroup() throws Exception {
+        String job = UUID.randomUUID().toString();
+        var event = new Events(UUID.randomUUID().toString(), EventType.NEW_ORDER, 12, 1, 2L, "PAID", Instant.now());
+        publisher.publish(job, event, RocketConfiguration.POINTS_GROUP);
+        var message = ArgumentCaptor.forClass(Message.class);
+        verify(producer).send(message.capture());
+        assertThat(message.getValue().getKeys()).containsExactly(event.id());
+        assertThat(message.getValue().getProperties()).containsEntry("outboxId", job)
+                .containsEntry(RocketConfiguration.TARGET_GROUP, RocketConfiguration.POINTS_GROUP);
+        var timeout = new Events(UUID.randomUUID().toString(), EventType.ORDER_TIMEOUT, 12, 1, null, null, Instant.now());
+        assertThatThrownBy(() -> publisher.publish(job, timeout, RocketConfiguration.SALES_GROUP))
+                .hasCauseInstanceOf(IllegalArgumentException.class);
+        verifyNoMoreInteractions(producer);
     }
 }
