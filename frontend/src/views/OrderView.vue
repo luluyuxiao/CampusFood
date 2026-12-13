@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ArrowLeft, Bell, Clock, CreditCard, Refresh } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import PickupCode from '../components/PickupCode.vue'
 import ResourceState from '../components/ResourceState.vue'
 import { useActions, useClock, useResource } from '../composables/requests'
 import { countdown, dateTime, money, orderLabels, orderTones, remaining } from '../format'
@@ -72,7 +73,6 @@ function userAction(action: 'pay' | 'cancel' | 'urge') {
 function transition(action: Transition) {
   void run('transition', async () => {
     const endpoint = `${path.value}/transition`
-    if (action === 'COMPLETE' && !await confirm('确认顾客已取餐？', '完成订单', '确认完成')) return
     await request<Order>(endpoint, { method: 'POST', data: { action, ...(action === 'REJECT' && { reason: reason.value.trim() }) } })
     rejectVisible.value = false
     ElMessage.success('订单状态已更新')
@@ -131,10 +131,11 @@ function postReview() {
                   <button type="button" class="button button-outline" :disabled="!!pending.size" @click="reason = ''; rejectVisible = true">拒单</button>
                 </template>
                 <button v-if="order.status === 'PREPARING'" type="button" class="button button-green" :disabled="!!pending.size" @click="transition('READY')">制作完成</button>
-                <button v-if="order.status === 'READY'" type="button" class="button button-green" :disabled="!!pending.size" @click="transition('COMPLETE')">确认已取餐</button>
+                <RouterLink v-if="order.status === 'READY'" :to="{ name: 'admin-orders', hash: '#pickup-redemption' }" class="button button-green">前往取餐核销</RouterLink>
               </template>
             </div>
           </section>
+          <PickupCode v-if="!admin && order.status === 'READY'" :key="order.id" :order-id="order.id" />
           <section class="panel order-products">
             <div class="panel-heading"><h2>餐品明细</h2></div>
             <ul class="ordered-items">

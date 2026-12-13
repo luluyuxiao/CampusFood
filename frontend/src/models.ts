@@ -1,9 +1,8 @@
 export type Role = 'USER' | 'STAFF' | 'ADMIN'
 export type ProductType = 'DISH' | 'SETMEAL'
 export type OrderStatus = 'PENDING_PAYMENT' | 'PAID' | 'PREPARING' | 'READY' | 'COMPLETED' | 'CANCELLED'
-export type Transition = 'ACCEPT' | 'REJECT' | 'READY' | 'COMPLETE'
+export type Transition = 'ACCEPT' | 'REJECT' | 'READY'
 export type CouponStatus = 'AVAILABLE' | 'LOCKED' | 'USED' | 'EXPIRED'
-export type ClaimStatus = 'PENDING' | 'SUCCEEDED' | 'FAILED'
 
 export interface User {
   id: number
@@ -76,6 +75,21 @@ export interface CartItem {
   lineTotal: number
 }
 
+export interface StockMovement {
+  id: number
+  merchantId: number
+  type: ProductType
+  productId: number
+  delta: number
+  stockAfter: number
+  reason: 'OPENING_BALANCE' | 'PRODUCT_CREATED' | 'ORDER_RESERVED' | 'USER_CANCELLED' | 'ORDER_EXPIRED' | 'MERCHANT_REJECTED' | 'MANUAL_ADJUSTMENT'
+  orderId: number | null
+  actorType: 'EMPLOYEE' | 'USER' | 'SYSTEM'
+  actorId: number | null
+  actorName: string | null
+  createdAt: string
+}
+
 export interface Cart {
   merchantId: number
   items: CartItem[]
@@ -130,13 +144,6 @@ export interface Activity {
   startAt: string
   endAt: string
   validUntil: string
-}
-
-export interface Claim {
-  requestId: string
-  activityId: number
-  status: ClaimStatus
-  message?: string
 }
 
 export interface Coupon {

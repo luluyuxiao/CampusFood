@@ -23,23 +23,6 @@ spring:
       database: ${REDIS_DATABASE:0}
       connect-timeout: 500ms
       timeout: 650ms
-  rabbitmq:
-    host: ${RABBITMQ_HOST:localhost}
-    port: ${RABBITMQ_PORT:25672}
-    username: ${RABBITMQ_USERNAME:campusfood}
-    password: ${RABBITMQ_PASSWORD:}
-    connection-timeout: 2s
-    publisher-confirm-type: correlated
-    publisher-returns: true
-    template:
-      mandatory: true
-    listener:
-      simple:
-        acknowledge-mode: manual
-        concurrency: 2
-        max-concurrency: 4
-        prefetch: 12
-        default-requeue-rejected: false
   jackson:
     time-zone: UTC
   task:
@@ -67,6 +50,11 @@ springdoc:
   swagger-ui:
     path: /swagger-ui.html
 campusfood:
+  messaging:
+    endpoints: ${ROCKETMQ_ENDPOINTS:127.0.0.1:${ROCKETMQ_PROXY_PORT:18081}}
+  coupon:
+    rate-window-ms: ${COUPON_RATE_WINDOW_MS:10000}
+    rate-max-requests: ${COUPON_RATE_MAX_REQUESTS:5}
   auth:
     secret: ${JWT_SECRET:}
     ttl: ${AUTH_TTL:PT2H}

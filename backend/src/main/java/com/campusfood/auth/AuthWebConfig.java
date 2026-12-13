@@ -1,5 +1,8 @@
 package com.campusfood.auth;
 
+import com.campusfood.auth.model.Principal;
+import com.campusfood.auth.model.Role;
+import com.campusfood.auth.service.AuthService;
 import com.campusfood.common.DomainException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;

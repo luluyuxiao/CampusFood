@@ -42,7 +42,7 @@ function loadCoupons() {
   void load(signal => request<Coupon[]>('/coupons/mine', { params: { merchantId }, signal }))
 }
 
-watch(() => shop.merchant?.id, () => {
+watch(storageKey, () => {
   couponId.value = undefined
   remark.value = ''
   retry.value = undefined
@@ -96,7 +96,9 @@ function checkout() {
     try {
       order = await request<Order>('/orders', { method: 'POST', data: attempt.body, headers: { 'Idempotency-Key': attempt.key } })
     } catch (error) {
-      if (error instanceof ApiError && error.status && error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429) {
+      // 鉴权失败时可能正在找回一笔已经提交的订单。重新登录后仍需带上原键。
+      if (error instanceof ApiError && error.code !== 'REQUEST_FAILED' &&
+          (error.status === 400 || error.status === 404 || error.status === 409)) {
         clearAttempt()
         await shop.refreshCart()
       }

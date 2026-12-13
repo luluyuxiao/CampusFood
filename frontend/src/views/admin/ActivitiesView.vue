@@ -65,13 +65,6 @@ function changeStock() {
   })
 }
 
-function warm(activity: Activity) {
-  void run(`warm-${activity.id}`, async () => {
-    await request<Activity>(`${endpoint}/${activity.id}/warm`, { method: 'POST' })
-    ElMessage.success('活动预热已检查')
-    await refresh()
-  })
-}
 </script>
 
 <template>
@@ -88,7 +81,6 @@ function warm(activity: Activity) {
       <el-table-column label="状态" min-width="85"><template #default="{ row }"><el-tag :type="state(row).tone">{{ state(row).label }}</el-tag></template></el-table-column>
       <el-table-column v-if="auth.user?.role === 'ADMIN'" label="操作" min-width="155"><template #default="{ row }">
         <el-button link type="primary" :disabled="Date.parse(row.startAt) <= now" @click="openStock(row)">调整库存</el-button>
-        <el-button link type="primary" :loading="pending.has(`warm-${row.id}`)" :disabled="Date.parse(row.endAt) <= now" @click="warm(row)">检查预热</el-button>
       </template></el-table-column>
     </el-table></div>
     <el-dialog v-model="publisher" title="发布优惠券活动" width="min(92vw, 570px)" :close-on-click-modal="false">

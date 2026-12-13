@@ -1,8 +1,8 @@
 package com.campusfood.websocket;
 
-import com.campusfood.auth.AuthService;
-import com.campusfood.auth.Principal;
-import com.campusfood.auth.Role;
+import com.campusfood.auth.model.Principal;
+import com.campusfood.auth.model.Role;
+import com.campusfood.auth.service.AuthService;
 import com.campusfood.common.DomainException;
 import com.campusfood.common.RedisKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;

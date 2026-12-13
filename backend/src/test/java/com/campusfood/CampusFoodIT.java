@@ -1,18 +1,20 @@
 package com.campusfood;
 
-import com.campusfood.catalog.CatalogModels.ProductInput;
-import com.campusfood.catalog.CatalogModels.ProductType;
-import com.campusfood.catalog.CatalogService;
+import com.campusfood.catalog.model.CatalogModels.ProductInput;
+import com.campusfood.catalog.model.CatalogModels.ProductType;
+import com.campusfood.catalog.service.CatalogCache;
+import com.campusfood.catalog.service.CatalogService;
 import com.campusfood.common.RedisKeys;
-import com.campusfood.messaging.ConfirmedPublisher;
-import com.campusfood.messaging.EventType;
-import com.campusfood.messaging.Events;
-import com.campusfood.messaging.RabbitRoutes;
+import com.campusfood.messaging.model.EventType;
+import com.campusfood.messaging.model.Events;
+import com.campusfood.messaging.service.RocketPublisher;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -25,14 +27,13 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.amqp.core.Binding;
-import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -42,12 +43,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
-import org.testcontainers.containers.RabbitMQContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.MountableFile;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 @Testcontainers(disabledWithoutDocker = true)
@@ -55,9 +56,7 @@ import static org.awaitility.Awaitility.await;
         "campusfood.demo.enabled=true",
         "campusfood.order.payment-window-seconds=10",
         "campusfood.order.expiry-scan-ms=300000",
-        "campusfood.coupon.reclaim-ms=1500",
         "campusfood.messaging.outbox-delay-ms=200",
-        "campusfood.coupon.relay-delay-ms=200",
         "campusfood.cache.retry-ms=250"
 })
 class CampusFoodIT {
@@ -68,9 +67,30 @@ class CampusFoodIT {
             .withUrlParam("allowPublicKeyRetrieval", "true");
     @Container
     static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4.8-alpine").withExposedPorts(6379);
+    static final Path DEPLOY = Files.isDirectory(Path.of("deploy/rocketmq"))
+            ? Path.of("deploy/rocketmq") : Path.of("../deploy/rocketmq");
     @Container
-    static final RabbitMQContainer RABBIT = new RabbitMQContainer("rabbitmq:4.4.1-management-alpine")
-            .withAdminUser("integration").withAdminPassword(UUID.randomUUID().toString());
+    static final GenericContainer<?> ROCKET = new GenericContainer<>("apache/rocketmq:5.3.3")
+            .withCopyFileToContainer(MountableFile.forHostPath(DEPLOY.resolve("broker.conf")), "/tmp/broker.conf")
+            .withCopyFileToContainer(MountableFile.forHostPath(DEPLOY.resolve("init.sh")), "/tmp/init.sh")
+            .withCopyFileToContainer(MountableFile.forHostPath(DEPLOY.resolve("proxy.json")), "/tmp/proxy.json")
+            .withEnv("NAMESRV_ADDR", "127.0.0.1:9876").withEnv("BROKER_ADDR", "127.0.0.1:10911")
+            .withEnv("JAVA_OPT_EXT", "-Xms256m -Xmx384m -Xmn96m -XX:ActiveProcessorCount=2")
+            .withCommand("bash", "-ec", """
+                    cd "$ROCKETMQ_HOME/bin"
+                    sh mqnamesrv &
+                    sh mqbroker -n "$NAMESRV_ADDR" -c /tmp/broker.conf &
+                    broker=$!
+                    until (echo > /dev/tcp/127.0.0.1/10911) 2>/dev/null; do sleep 1; done
+                    until sh /tmp/init.sh; do sleep 1; done
+                    sh mqproxy -pm CLUSTER -n "$NAMESRV_ADDR" -pc /tmp/proxy.json &
+                    until (echo > /dev/tcp/127.0.0.1/8081) 2>/dev/null; do sleep 1; done
+                    echo CAMPUSFOOD_TOPICS_READY
+                    wait "$broker"
+                    """)
+            .withExposedPorts(8081)
+            .waitingFor(Wait.forLogMessage(".*CAMPUSFOOD_TOPICS_READY.*", 1))
+            .withStartupTimeout(Duration.ofMinutes(3));
     static final String DEMO_PASSWORD = UUID.randomUUID().toString();
     static final String USER_PASSWORD = UUID.randomUUID().toString();
 
@@ -81,10 +101,7 @@ class CampusFoodIT {
         registry.add("spring.datasource.password", MYSQL::getPassword);
         registry.add("spring.data.redis.host", REDIS::getHost);
         registry.add("spring.data.redis.port", REDIS::getFirstMappedPort);
-        registry.add("spring.rabbitmq.host", RABBIT::getHost);
-        registry.add("spring.rabbitmq.port", RABBIT::getAmqpPort);
-        registry.add("spring.rabbitmq.username", RABBIT::getAdminUsername);
-        registry.add("spring.rabbitmq.password", RABBIT::getAdminPassword);
+        registry.add("campusfood.messaging.endpoints", () -> ROCKET.getHost() + ":" + ROCKET.getMappedPort(8081));
         registry.add("campusfood.auth.secret", () -> DEMO_PASSWORD + USER_PASSWORD);
         registry.add("campusfood.demo.admin-password", () -> DEMO_PASSWORD);
     }
@@ -98,9 +115,9 @@ class CampusFoodIT {
     @Autowired
     StringRedisTemplate redis;
     @Autowired
-    ConfirmedPublisher publisher;
+    RocketPublisher publisher;
     @Autowired
-    AmqpAdmin rabbitAdmin;
+    CatalogCache cache;
     @Autowired
     CatalogService catalog;
     @Autowired
@@ -109,11 +126,14 @@ class CampusFoodIT {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private String admin;
     private long merchantId;
+    private long adminId;
 
     @BeforeEach
     void signIn() {
-        admin = ok("POST", "/auth/login", null,
-                Map.of("username", "admin", "password", DEMO_PASSWORD, "portal", "ADMIN")).path("accessToken").asText();
+        var session = ok("POST", "/auth/login", null,
+                Map.of("username", "admin", "password", DEMO_PASSWORD, "portal", "ADMIN"));
+        admin = session.path("accessToken").asText();
+        adminId = session.path("user").path("id").asLong();
         merchantId = ok("GET", "/catalog/merchants", null, null).get(0).path("id").asLong();
     }
 
@@ -152,7 +172,13 @@ class CampusFoodIT {
             var reconnected = socket(customer);
             try {
                 assertThat(ok("GET", "/orders/" + id, customer, null).path("status").asText()).isEqualTo("READY");
-                transition(id, "COMPLETE");
+                assertThat(call("POST", "/admin/orders/" + id + "/transition", admin, Map.of("action", "COMPLETE"), null).status())
+                        .isEqualTo(400);
+                assertThat(call("POST", "/orders/" + id + "/pickup-code", stranger, null, null).status()).isEqualTo(404);
+                JsonNode ticket = ok("POST", "/orders/" + id + "/pickup-code", customer, null);
+                Map<String, String> scan = Map.of("code", ticket.path("code").asText());
+                assertThat(ok("POST", "/admin/orders/pickup/redeem", admin, scan).path("alreadyPickedUp").asBoolean()).isFalse();
+                assertThat(ok("POST", "/admin/orders/pickup/redeem", admin, scan).path("alreadyPickedUp").asBoolean()).isTrue();
                 reconnected.expect("ORDER_UPDATED", id);
             } finally {
                 reconnected.socket.abort();
@@ -181,6 +207,25 @@ class CampusFoodIT {
                 "password", USER_PASSWORD, "portal", "ADMIN")).path("accessToken").asText();
         assertThat(ok("GET", "/auth/me", employeeToken, null).path("role").asText()).isEqualTo("STAFF");
         ok("GET", "/admin/orders", employeeToken, null);
+        long dish = createDish(100);
+        String productPath = "/admin/products/DISH/" + dish;
+        String ledgerPath = productPath + "/stock-movements";
+        ok("PATCH", productPath + "/stock", admin, Map.of("delta", -3));
+        var latest = ok("GET", ledgerPath + "?limit=1", employeeToken, null);
+        assertThat(latest.size()).isEqualTo(1);
+        var adjusted = latest.get(0);
+        assertThat(adjusted.path("reason").asText()).isEqualTo("MANUAL_ADJUSTMENT");
+        assertThat(adjusted.path("actorId").asLong()).isEqualTo(adminId);
+        assertThat(adjusted.path("delta").asInt()).isEqualTo(-3);
+        assertThat(adjusted.path("stockAfter").asInt()).isEqualTo(97);
+        var previous = ok("GET", ledgerPath + "?limit=1&beforeId=" + adjusted.path("id").asLong(), employeeToken, null);
+        assertThat(previous.size()).isEqualTo(1);
+        assertThat(previous.get(0).path("reason").asText()).isEqualTo("PRODUCT_CREATED");
+        assertThat(previous.get(0).path("stockAfter").asInt()).isEqualTo(100);
+        assertThat(call("PATCH", productPath + "/stock", employeeToken, Map.of("delta", 1), null).status()).isEqualTo(403);
+        assertThat(call("GET", ledgerPath, register(), null, null).status()).isEqualTo(403);
+        assertThat(call("GET", ledgerPath + "?merchantId=" + merchantId, loginOtherMerchant(), null, null).status())
+                .isEqualTo(404);
         assertThat(call("POST", "/admin/categories", employeeToken, Map.of("name", "无管理权限", "sort", 1), null)
                 .status()).isEqualTo(403);
         ok("PUT", "/admin/employees/" + employeeId, admin, Map.of(
@@ -199,118 +244,78 @@ class CampusFoodIT {
         assertThat(stock(dish)).isEqualTo(2);
         Events duplicate = new Events(UUID.randomUUID().toString(), EventType.ORDER_TIMEOUT, id,
                 merchantId, null, null, Instant.now().minusSeconds(2));
-        publisher.publish(duplicate);
+        publisher.publish(duplicate.id(), duplicate);
         assertThat(ok("GET", "/orders/" + id, customer, null).path("status").asText()).isEqualTo("PENDING_PAYMENT");
 
         await().atMost(Duration.ofSeconds(18)).untilAsserted(() ->
                 assertThat(ok("GET", "/orders/" + id, customer, null).path("status").asText()).isEqualTo("CANCELLED"));
-        publisher.publish(duplicate);
+        publisher.publish(duplicate.id(), duplicate);
         ok("POST", "/orders/" + id + "/cancel", customer, null);
         assertThat(stock(dish)).isEqualTo(3);
         assertThat(call("POST", "/orders/" + id + "/pay", customer, null, null).status()).isEqualTo(409);
     }
 
     @Test
-    void reservingWhileBrokerIsStoppedRecoversWithStableRequest() throws Exception {
+    void brokerOutagePreservesDeadlineAndCouponsAreImmediatelyUsable() {
         String owner = register();
-        String stranger = register();
         long activity = publishActivity(1);
-        assertThat(RABBIT.execInContainer("rabbitmqctl", "stop_app").getExitCode()).isZero();
-        String request;
-        try {
-            JsonNode claim = ok("POST", "/coupons/activities/" + activity + "/claim", owner, null);
-            request = claim.path("requestId").asText();
-            assertThat(claim.path("status").asText()).isEqualTo("PENDING");
-            assertThat(ok("POST", "/coupons/activities/" + activity + "/claim", owner, null).path("requestId").asText()).isEqualTo(request);
-            assertThat(call("GET", "/coupons/claims/" + request, stranger, null, null).status()).isEqualTo(404);
-            assertThat(call("POST", "/coupons/activities/" + activity + "/claim", stranger, null, null).status()).isEqualTo(409);
-            assertThat(jdbc.queryForObject("SELECT stock FROM coupon_activity WHERE id = ?", Integer.class, activity)).isEqualTo(1);
-        } finally {
-            assertThat(RABBIT.execInContainer("rabbitmqctl", "start_app").getExitCode()).isZero();
-        }
-        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
-                assertThat(ok("GET", "/coupons/claims/" + request, owner, null).path("status").asText()).isEqualTo("SUCCEEDED"));
-        long userId = ok("GET", "/auth/me", owner, null).path("id").asLong();
-        publisher.publish(new Events(request, EventType.COUPON_CLAIM, activity, merchantId, userId, null, Instant.now()));
-        assertThat(jdbc.queryForObject("SELECT stock FROM coupon_activity WHERE id = ?", Integer.class, activity)).isZero();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM user_coupon WHERE activity_id = ?", Integer.class, activity)).isEqualTo(1);
-
         long dish = createDish(2);
-        long coupon = ok("GET", "/coupons/mine?merchantId=" + merchantId, owner, null).get(0).path("id").asLong();
         addToCart(owner, dish);
-        JsonNode created = ok("POST", "/orders", owner, Map.of("merchantId", merchantId, "couponId", coupon),
-                UUID.randomUUID().toString());
-        assertThat(created.path("discount").decimalValue()).isEqualByComparingTo("2.00");
-        ok("POST", "/orders/" + created.path("id").asLong() + "/pay", owner, null);
-        assertThat(ok("GET", "/coupons/mine?merchantId=" + merchantId, owner, null).get(0).path("status").asText()).isEqualTo("USED");
-    }
-
-    @Test
-    void mandatoryReturnCountsAsPublishFailure() {
-        Binding binding = new Binding(RabbitRoutes.CLAIM_QUEUE, Binding.DestinationType.QUEUE,
-                RabbitRoutes.EVENTS, RabbitRoutes.CLAIM, Map.of());
-        rabbitAdmin.removeBinding(binding);
+        var docker = ROCKET.getDockerClient();
+        docker.pauseContainerCmd(ROCKET.getContainerId()).exec();
+        long id;
         try {
-            var event = new Events(UUID.randomUUID().toString(), EventType.COUPON_CLAIM, 99, merchantId, 99L, null, Instant.now());
-            assertThatThrownBy(() -> publisher.publish(event)).hasMessageContaining("NO_ROUTE");
+            String path = "/coupons/activities/" + activity + "/claim";
+            JsonNode coupon = ok("POST", path, owner, null);
+            assertThat(coupon.path("status").asText()).isEqualTo("AVAILABLE");
+            assertThat(ok("POST", path, owner, null).path("id")).isEqualTo(coupon.path("id"));
+            JsonNode created = ok("POST", "/orders", owner, Map.of("merchantId", merchantId,
+                    "couponId", coupon.path("id").asLong()), UUID.randomUUID().toString());
+            id = created.path("id").asLong();
+            assertThat(created.path("discount").decimalValue()).isEqualByComparingTo("2.00");
+            String recordedDeadline = jdbc.queryForObject("""
+                    SELECT JSON_UNQUOTE(JSON_EXTRACT(payload, '$.executeAt')) FROM message_outbox
+                    WHERE business_id = ? AND event_type = 'ORDER_TIMEOUT'
+                    """, String.class, id);
+            assertThat(Instant.parse(recordedDeadline)).isEqualTo(Instant.parse(created.path("expireAt").asText()));
+            await().atMost(Duration.ofSeconds(20)).until(() -> jdbc.queryForObject("""
+                    SELECT expire_at <= UTC_TIMESTAMP(6) FROM orders WHERE id = ?
+                    """, Boolean.class, id));
+            assertThat(jdbc.queryForObject("""
+                    SELECT status FROM message_outbox WHERE business_id = ? AND event_type = 'ORDER_TIMEOUT'
+                    """, String.class, id)).isIn("SENDING", "PENDING");
         } finally {
-            rabbitAdmin.declareBinding(binding);
+            docker.unpauseContainerCmd(ROCKET.getContainerId()).exec();
         }
+        await().atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
+            assertThat(jdbc.queryForObject("""
+                    SELECT status FROM message_outbox WHERE business_id = ? AND event_type = 'ORDER_TIMEOUT'
+                    """, String.class, id)).isEqualTo("SENT");
+            assertThat(stock(dish)).isEqualTo(2);
+            assertThat(ok("GET", "/orders/" + id, owner, null).path("status").asText()).isEqualTo("CANCELLED");
+            assertThat(ok("GET", "/coupons/mine", owner, null).get(0).path("status").asText()).isEqualTo("AVAILABLE");
+        });
     }
 
     @Test
-    void deadCouponDeliveryIsArchivedAndOnlyItsMerchantCanReplayIt() {
+    void onlyOwningMerchantCanReplayAnArchivedOrderEvent() {
         String owner = register();
-        String stranger = register();
-        long strangerId = ok("GET", "/auth/me", stranger, null).path("id").asLong();
-        long activity = publishActivity(1);
-        Binding binding = new Binding(RabbitRoutes.CLAIM_QUEUE, Binding.DestinationType.QUEUE,
-                RabbitRoutes.EVENTS, RabbitRoutes.CLAIM, Map.of());
-        rabbitAdmin.removeBinding(binding);
-        String request;
-        try {
-            request = ok("POST", "/coupons/activities/" + activity + "/claim", owner, null).path("requestId").asText();
-            // Simulate an inconsistent durable request row so every consumer attempt rolls back.
-            jdbc.update("""
-                    INSERT INTO coupon_claim_request (request_id, activity_id, user_id, status, accepted_at)
-                    VALUES (?, ?, ?, 'PENDING', UTC_TIMESTAMP(6))
-                    """, request, activity, strangerId);
-        } finally {
-            rabbitAdmin.declareBinding(binding);
-        }
-        await().atMost(Duration.ofSeconds(25)).untilAsserted(() ->
-                assertThat(jdbc.queryForList("SELECT id FROM message_dead_letter WHERE event_id = ?", String.class,
-                        request)).hasSize(1));
-        String failureId = jdbc.queryForObject("SELECT id FROM message_dead_letter WHERE event_id = ?", String.class, request);
-        assertThat(ok("GET", "/coupons/claims/" + request, owner, null).path("status").asText()).isEqualTo("PENDING");
-        assertThat(call("POST", "/coupons/activities/" + activity + "/claim", stranger, null, null).status()).isEqualTo(409);
-        assertThat(jdbc.queryForObject("SELECT stock FROM coupon_activity WHERE id = ?", Integer.class, activity)).isEqualTo(1);
-
-        String foreignMerchant = "测试商家-" + UUID.randomUUID();
-        String foreignAccount = "foreign_" + UUID.randomUUID().toString().substring(0, 8);
-        jdbc.update("INSERT INTO merchant (name) VALUES (?)", foreignMerchant);
+        String failureId = UUID.randomUUID().toString();
+        String eventId = UUID.randomUUID().toString();
         jdbc.update("""
-                INSERT INTO employee (merchant_id, username, password_hash, display_name, role)
-                SELECT m.id, ?, e.password_hash, '隔离管理员', 'ADMIN'
-                FROM merchant m JOIN employee e ON e.username = 'admin'
-                WHERE m.name = ?
-                """, foreignAccount, foreignMerchant);
-        String otherAdmin = ok("POST", "/auth/login", null,
-                Map.of("username", foreignAccount, "password", DEMO_PASSWORD, "portal", "ADMIN")).path("accessToken").asText();
+                INSERT INTO message_dead_letter (id, event_id, business_id, merchant_id, event_type, payload, attempts, last_error)
+                VALUES (?, ?, 1, ?, 'ORDER_TIMEOUT', JSON_OBJECT('id', ?, 'businessId', 1, 'merchantId', ?,
+                      'type', 'ORDER_TIMEOUT', 'executeAt', '2020-01-01T00:00:00Z'), 3, 'integration fixture')
+                """, failureId, eventId, merchantId, eventId, merchantId);
+        String otherAdmin = loginOtherMerchant();
         assertThat(ok("GET", "/admin/outbox?status=DEAD", otherAdmin, null).isEmpty()).isTrue();
         assertThat(call("POST", "/admin/outbox/" + failureId + "/retry", otherAdmin, null, null).status()).isEqualTo(404);
         assertThat(call("POST", "/admin/outbox/" + failureId + "/retry", owner, null, null).status()).isEqualTo(403);
         assertThat(ok("GET", "/admin/outbox?status=DEAD", admin, null).valueStream().map(row -> row.path("id").asText()))
                 .contains(failureId);
 
-        jdbc.update("DELETE FROM coupon_claim_request WHERE request_id = ? AND user_id = ?", request, strangerId);
         ok("POST", "/admin/outbox/" + failureId + "/retry", admin, null);
         assertThat(call("POST", "/admin/outbox/" + failureId + "/retry", admin, null, null).status()).isEqualTo(404);
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                assertThat(ok("GET", "/coupons/claims/" + request, owner, null).path("status").asText()).isEqualTo("SUCCEEDED"));
-        assertThat(jdbc.queryForObject("SELECT stock FROM coupon_activity WHERE id = ?", Integer.class, activity)).isZero();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM user_coupon WHERE activity_id = ?", Integer.class, activity))
-                .isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM message_dead_letter WHERE id = ? AND replay_outbox_id IS NOT NULL",
                 Integer.class, failureId)).isEqualTo(1);
     }
@@ -339,7 +344,7 @@ class CampusFoodIT {
         var redisClient = REDIS.getDockerClient();
         redisClient.pauseContainerCmd(REDIS.getContainerId()).exec();
         try {
-            catalog.updateProduct(merchantId, ProductType.DISH, dish, new ProductInput(ProductType.DISH, category,
+            catalog.updateProduct(merchantId, adminId, ProductType.DISH, dish, new ProductInput(ProductType.DISH, category,
                     "故障期间提交", "", "", new BigDecimal("19.00"), null, true, List.of(), null));
             assertThat(ok("GET", detailPath(dish), null, null).path("name").asText()).isEqualTo("故障期间提交");
             assertThat(call("GET", "/auth/me", admin, null, null).status()).isEqualTo(503);
@@ -353,6 +358,51 @@ class CampusFoodIT {
         assertThat(ok("GET", detailPath(dish), null, null).path("price").decimalValue()).isEqualByComparingTo("19.00");
     }
 
+    @Test
+    void oldRefillCannotReplaceNewGenerationAndLiveStateOverridesWarmCache() throws Exception {
+        long dish = createDish(3);
+        String detail = detailPath(dish);
+        long category = ok("GET", "/admin/categories", admin, null).get(0).path("id").asLong();
+        ok("GET", detail, null, null);
+        await().atMost(Duration.ofSeconds(5)).until(() -> jdbc.queryForObject(
+                "SELECT COUNT(*) FROM catalog_invalidation WHERE merchant_id = ?", Integer.class, merchantId) == 0);
+        var loaded = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        String key = "slow-price:" + dish;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> slow = pool.submit(() -> cache.value(merchantId, key, String.class, () -> {
+                String price = jdbc.queryForObject("SELECT price FROM dish WHERE id = ?", String.class, dish);
+                loaded.countDown();
+                try {
+                    if (!resume.await(10, TimeUnit.SECONDS)) throw new AssertionError("Timed out waiting for update");
+                } catch (InterruptedException interrupted) {
+                    throw new IllegalStateException(interrupted);
+                }
+                return price;
+            }));
+            try {
+                assertThat(loaded.await(5, TimeUnit.SECONDS)).isTrue();
+                ok("PUT", "/admin/products/DISH/" + dish, admin, Map.of("type", "DISH", "categoryId", category,
+                        "name", "新价格", "price", "17.80", "available", true));
+                await().atMost(Duration.ofSeconds(5)).until(() -> jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM catalog_invalidation WHERE merchant_id = ?", Integer.class, merchantId) == 0);
+            } finally {
+                resume.countDown();
+            }
+            assertThat(slow.get()).isEqualTo("13.50");
+        }
+        assertThat(cache.value(merchantId, key, String.class, () -> "17.80")).isEqualTo("17.80");
+        assertThat(ok("GET", detail, null, null).path("price").decimalValue()).isEqualByComparingTo("17.80");
+        jdbc.update("UPDATE merchant SET enabled = FALSE WHERE id = ?", merchantId);
+        try {
+            assertThat(call("GET", detail, null, null, null).body().path("code").asText()).isEqualTo("MERCHANT_NOT_FOUND");
+        } finally {
+            jdbc.update("UPDATE merchant SET enabled = TRUE WHERE id = ?", merchantId);
+        }
+        jdbc.update("UPDATE dish SET available = FALSE WHERE id = ?", dish);
+        assertThat(call("GET", detail, null, null, null).body().path("code").asText()).isEqualTo("PRODUCT_NOT_FOUND");
+    }
+
     private String register() {
         return ok("POST", "/auth/register", null, Map.of("username", "it_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16),
                 "password", USER_PASSWORD, "displayName", "集成测试")).path("accessToken").asText();
@@ -363,6 +413,20 @@ class CampusFoodIT {
         return ok("POST", "/admin/coupons/activities", admin, Map.of("title", "隔离测试活动", "totalStock", stock,
                 "amount", 2.00, "threshold", 10.00, "startAt", start.toString(),
                 "endAt", start.plusSeconds(180).toString(), "validUntil", start.plusSeconds(360).toString())).path("id").asLong();
+    }
+
+    private String loginOtherMerchant() {
+        String foreignMerchant = "测试商家-" + UUID.randomUUID();
+        String foreignAccount = "foreign_" + UUID.randomUUID().toString().substring(0, 8);
+        jdbc.update("INSERT INTO merchant (name) VALUES (?)", foreignMerchant);
+        jdbc.update("""
+                INSERT INTO employee (merchant_id, username, password_hash, display_name, role)
+                SELECT m.id, ?, e.password_hash, '隔离管理员', 'ADMIN'
+                FROM merchant m JOIN employee e ON e.username = 'admin'
+                WHERE m.name = ?
+                """, foreignAccount, foreignMerchant);
+        return ok("POST", "/auth/login", null,
+                Map.of("username", foreignAccount, "password", DEMO_PASSWORD, "portal", "ADMIN")).path("accessToken").asText();
     }
 
     private long createDish(int stock) {

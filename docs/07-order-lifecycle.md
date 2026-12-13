@@ -12,14 +12,14 @@ stateDiagram-v2
     PAID --> PREPARING: 商家接单
     PAID --> CANCELLED: 商家拒单与模拟退款
     PREPARING --> READY: 制作完成
-    READY --> COMPLETED: 取餐完成
+    READY --> COMPLETED: 本店员工核销取餐码
 ```
 
 用户只能访问自己的购物车、订单和评价，员工只能操作当前商家的订单。催单允许在 `PAID` 和 `PREPARING` 状态提交，同一订单最短间隔 60 秒。已完成订单的每个明细允许提交一条评价。员工可隐藏评价，菜单详情仅公开可见评价的正文、评分、展示名及日期。商家统计以校园日历日聚合，订单量按创建日期，收入按支付日期并扣除已模拟退款的订单。
 
 - HTTP 入口为 `CartController`、`OrderController` 和 `MerchantActivityController`。
 - `OrderModels.Action` 限定商家动作，`OrderService` 划分写事务，`OrderMapper` 和 `InventoryMapper` 持有条件更新。
-- `OrderExpiryScanner` 以截止时间和订单 ID 分页扫描。RabbitMQ 消费者与扫描器调用同一个 `OrderService.expire`。
+- `OrderExpiryScanner` 以截止时间和订单 ID 分页扫描。RocketMQ 超时消费者与扫描器调用同一个 `OrderService.expire`。
 - 本地模拟支付经 `POST /api/orders/{id}/pay` 或 `POST /api/orders/{id}/pay/callback` 发起。两者验证当前登录用户的订单归属，并复用同一事务。
 
 ## 提交订单
@@ -30,6 +30,16 @@ stateDiagram-v2
 4. 写入 `order_detail` 快照、清空该商家购物车、在 Outbox 中登记超时检查。真实截止时间由 MySQL 写入 `orders.expire_at`，默认 900 秒。库存、券、订单、购物车和 Outbox 在一笔事务中提交。
 
 数量条件更新将库存约束保留在 MySQL。读取商品行锁的目的是冻结结算的价格和上下架快照，同时给边界状态提供清晰的串行顺序。其他买家只在争用相同 SKU 时互相等待。前台 Redis 缓存承担目录读取加速，结算、锁券、支付和订单状态全部使用 MySQL 权威数据。
+
+结算页首次提交前将键与原始请求体按用户、商家保存在本标签页的 `sessionStorage`。收到成功回执后清理这次尝试。连接中断后刷新同一标签页，点击「确认上次提交」，即使服务端已清空购物车也能找回订单。确认完毕后重新加购、提交会生成新键。
+
+## 库存变动明细
+
+在商家端「菜品与套餐」找到商品，打开「库存明细」即可倒序查看。菜品与预组装套餐各自记账。该页同时显示带符号的增减量和变动后的可售余额，关联订单可以与订单详情核对。STAFF 和 ADMIN 均可查本店商品，管理员可以手工调整。
+
+新建商品写初始库存，改菜单时的非零库存差值和独立调库存入口均记员工及调整量。下单写负数，主动取消、支付超时及商家拒单各写明原因及回补量。支付、接单、备好、核销和单纯改价均沿用下单时已预留的库存。每次库存与流水一起提交，写流水失败会让当次商品及订单变更一起回滚。
+
+V5 以切换时刻可查的商品余额为期初。升级前的预留已经反映在期初余额中，升级后取消旧订单可以直接生成回补记录。存量部署的停写与核对步骤见[部署说明](12-deployment-guide.md#库存流水从-v4-升级至-v5)。
 
 ## 支付与取消竞争
 
@@ -60,6 +70,14 @@ sequenceDiagram
 
 同一订单只能生成一条支付流水。重复支付检查 `paid_at` 并返回当前状态，重复取消仅查现状。释放券时校验当前券状态和 `locked_order_id`。库存恢复采用与下单相同的 SKU 顺序，即使商品已下架，也会释放该订单原有的预留。
 
+## 到店取餐
+
+学生在订单详情页看到 READY 后，调用 `POST /api/orders/{id}/pickup-code` 领取取餐码。签发事务按订单 ID 和学生 ID 加行锁，用 `SecureRandom` 生成 32 字节随机值，返回给本人一段可直接编码成二维码的 URL-safe 文本。MySQL 保存 SHA-256 摘要和 UTC 到期时间。默认有效期 120 秒，可通过 `campusfood.order.pickup-ttl-seconds` 调整。每次重签覆盖旧摘要，订单继续处于 READY。
+
+员工在商家端扫描二维码或粘贴取餐码，调用 `POST /api/admin/orders/pickup/redeem`。服务从已鉴权的员工身份取得商家 ID，在事务内校验员工仍在本店任职且启用，按摘要和店铺找到订单，再按主键锁行复核摘要、商家和状态。取锁后检查数据库时钟与截止点，仅有效码可以将 READY 更新为 COMPLETED。订单行同时写入核销员工和时间，完成通知写入同一事务的 Outbox。
+
+已核销的摘要用于识别重复扫码。两个窗口同时提交时，后取得锁的请求返回第一次的核销时间及 `alreadyPickedUp=true`。业务写入或通知登记抛错会一起回滚，原凭据仍可重试。跨店或未知码返回 404，有效期届满返回 409。历史 COMPLETED 订单保留原状态，审计列允许为空。旧商家动作 COMPLETE 要求传入 `pickupCode` 并调用相同的核销服务，额外校验 URL 中的订单 ID。
+
 ## 恢复、表与索引
 
 | 记录 | 用途 |
@@ -77,7 +95,19 @@ sequenceDiagram
 
 ## 复现及面试问题
 
-启动 Docker 后运行 `mvn -f backend/pom.xml verify -Dit.test=OrderMySqlIT`。Testcontainers 会创建隔离的 MySQL 8.0.44，常规 `verify` 也会运行同一测试。Docker 不可用时集成测试标记为跳过。用例覆盖限量 SKU 并发、重复请求、支付先成功、超时先取消、状态更新后故障回滚及扫描补偿。测试在 Outbox 调用点注入异常，使用真实 MySQL 验证整笔事务。
+启动 Docker 后运行 `mvn -f backend/pom.xml verify -Dit.test=OrderMySqlIT`。Testcontainers 会创建隔离的 MySQL 8.0.44，常规 `verify` 也会运行同一测试。Docker 不可用时集成测试标记为跳过。用例覆盖限量 SKU 并发、重复请求、支付先成功、超时先取消、状态更新后故障回滚及扫描补偿。测试在 Outbox 调用点注入异常，使用真实 MySQL 验证整笔事务。取餐用例还覆盖两名员工竞争、重复回执、过期重签、店铺隔离、旧动作绑定订单及通知写入失败回滚。
+
+演示环境中可运行下列页面验收。脚本使用本机安装的 Chrome 和独立浏览器会话，新建一个学生、领一张演示券、购买一份番茄牛腩饭，并保留已完成的订单。测试地址默认为 `http://localhost:8081`，其他地址可通过 `JOURNEY_WEB_URL` 设置。
+
+```sh
+set -a
+. ./.env
+set +a
+npm --prefix frontend ci
+npm --prefix frontend run test:journey
+```
+
+2026 年 12 月 13 日，订单 #3 通过真实页面验收。页面实付 17.80 元，学生浏览器收到该单的 READY WebSocket 帧。商家两个会话分别上传学生页面的二维码截图、粘贴凭据并同时核销。两端返回同一个核销时间，一次成功，一次提示已取餐。学生页面显示订单已完成。
 
 - **为什么已有行锁还要用条件更新？** 行锁让状态、时间和库存读取有明确顺序，条件更新把业务边界落实到数据库语句的执行时刻。只有成功更新的事务能够释放资源。
 - **用户双击两次下单还会扣两次库存吗？** 同一用户的两次事务先在用户行上排序。第二次拿锁后能查到已提交的业务键，同参数直接返回已有订单。

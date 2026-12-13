@@ -1,0 +1,275 @@
+--- a/backend/src/main/java/com/campusfood/coupon/service/CouponClaimTransactions.java
++++ b/backend/src/main/java/com/campusfood/coupon/service/CouponClaimTransactions.java
+@@ -5,8 +5,12 @@
+ import com.campusfood.coupon.model.CouponModels;
+ import com.campusfood.messaging.model.Events;
+ import io.micrometer.core.instrument.MeterRegistry;
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
++import org.springframework.transaction.support.TransactionSynchronization;
++import org.springframework.transaction.support.TransactionSynchronizationManager;
+ 
+ import java.time.Clock;
+ import java.time.LocalDateTime;
+@@ -15,6 +19,7 @@
+ 
+ @Service
+ public class CouponClaimTransactions {
++    private static final Logger benchmark = LoggerFactory.getLogger("campusfood.perf.coupon");
+     private final CouponMapper mapper;
+     private final Clock clock;
+     private final MeterRegistry meters;
+@@ -61,6 +66,13 @@
+         }
+         mapper.issue(activityId, userId, activity.validUntil());
+         mapper.finishReceipt(event.id(), ClaimStatus.SUCCEEDED, "领取成功");
++        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
++            @Override
++            public void afterCommit() {
++                benchmark.info("COUPON_BENCH_COMMIT activity={} user={} request={} admitted_ms={} committed_ms={}",
++                        event.businessId(), event.userId(), event.id(), event.executeAt().toEpochMilli(), clock.millis());
++            }
++        });
+         return ClaimStatus.SUCCEEDED;
+     }
+ 
+--- a/backend/src/main/java/com/campusfood/coupon/service/CouponKeys.java
++++ b/backend/src/main/java/com/campusfood/coupon/service/CouponKeys.java
+@@ -4,6 +4,7 @@
+     // Stream 与 Lua 中的活动、用户及请求键使用同一个槽位，保持脚本的原子操作范围。
+     private static final String PREFIX = "cf:{coupon}:";
+     static final String STREAM = PREFIX + "events";
++    static final String STREAM_ONLY = PREFIX + "events:stream-only";
+     static final String GROUP = "rabbit-relay";
+ 
+     private CouponKeys() {
+--- a/backend/src/main/java/com/campusfood/coupon/service/CouponRedis.java
++++ b/backend/src/main/java/com/campusfood/coupon/service/CouponRedis.java
+@@ -2,6 +2,7 @@
+ 
+ import com.campusfood.coupon.model.CouponModels;
+ 
++import org.springframework.beans.factory.annotation.Value;
+ import org.springframework.core.io.ClassPathResource;
+ import org.springframework.data.redis.core.StringRedisTemplate;
+ import org.springframework.data.redis.core.script.DefaultRedisScript;
+@@ -17,9 +18,11 @@
+     private static final DefaultRedisScript<String> CLAIM = script("coupon_claim", String.class);
+     private static final DefaultRedisScript<Long> FINISH = script("coupon_finish", Long.class);
+     private final StringRedisTemplate redis;
++    private final String stream;
+ 
+-    CouponRedis(StringRedisTemplate redis) {
++    CouponRedis(StringRedisTemplate redis, @Value("${campusfood.perf.stream-only:false}") boolean streamOnly) {
+         this.redis = redis;
++        this.stream = streamOnly ? CouponKeys.STREAM_ONLY : CouponKeys.STREAM;
+     }
+ 
+     long prepare(CouponModels.Activity activity) {
+@@ -38,10 +41,10 @@
+                 Long.toString(activity.revision())));
+     }
+ 
+-    String claim(long activityId, long userId, String requestId) {
++    String claim(long activityId, long userId, String requestId, boolean direct) {
+         return redis.execute(CLAIM, List.of(CouponKeys.activity(activityId), CouponKeys.users(activityId),
+-                CouponKeys.STREAM, CouponKeys.request(requestId)), Long.toString(userId), Long.toString(activityId),
+-                requestId);
++                stream, CouponKeys.request(requestId)), Long.toString(userId), Long.toString(activityId),
++                requestId, direct ? "1" : "0");
+     }
+ 
+     Long pendingActivity(String requestId, long userId) {
+--- a/backend/src/main/java/com/campusfood/coupon/service/CouponService.java
++++ b/backend/src/main/java/com/campusfood/coupon/service/CouponService.java
+@@ -2,12 +2,17 @@
+ 
+ import com.campusfood.common.DomainException;
+ import com.campusfood.coupon.mapper.CouponMapper;
++import com.campusfood.coupon.model.ClaimStatus;
+ import com.campusfood.coupon.model.CouponModels;
+ import com.campusfood.coupon.model.CouponViews;
++import com.campusfood.messaging.model.EventType;
++import com.campusfood.messaging.model.Events;
+ import io.micrometer.core.instrument.MeterRegistry;
++import org.springframework.beans.factory.annotation.Value;
+ import org.springframework.dao.DataAccessException;
+ import org.springframework.stereotype.Service;
+ 
++import java.time.Instant;
+ import java.util.List;
+ import java.util.UUID;
+ 
+@@ -16,11 +21,17 @@
+     private final CouponMapper mapper;
+     private final CouponRedis redis;
+     private final MeterRegistry metrics;
++    private final CouponClaimTransactions transactions;
++    private final boolean direct;
+ 
+-    CouponService(CouponMapper mapper, CouponRedis redis, MeterRegistry metrics) {
++    CouponService(CouponMapper mapper, CouponRedis redis, MeterRegistry metrics,
++                  CouponClaimTransactions transactions,
++                  @Value("${campusfood.perf.direct-coupon:false}") boolean direct) {
+         this.mapper = mapper;
+         this.redis = redis;
+         this.metrics = metrics;
++        this.transactions = transactions;
++        this.direct = direct;
+     }
+ 
+     public List<CouponViews.Activity> activities(Long merchantId) {
+@@ -38,17 +49,18 @@
+         String requestId = UUID.randomUUID().toString();
+         String response;
+         try {
+-            response = redis.claim(activityId, userId, requestId);
++            response = redis.claim(activityId, userId, requestId, direct);
+         } catch (DataAccessException exception) {
+             throw busy();
+         }
+         if (response == null) {
+             throw busy();
+         }
+-        String[] result = response.split("[|]", 2);
++        String[] result = response.split("[|]", 4);
+         metrics.counter("campusfood.coupon.admission", "result", result[0]).increment();
+         return switch (result[0]) {
+             case "PENDING" -> CouponViews.Claim.pending(result[1], activityId);
++            case "DIRECT" -> completeDirect(result, activityId, userId);
+             case "KNOWN" -> result(result[1], userId);
+             case "NOT_READY" -> throw busy();
+             case "NOT_STARTED" -> throw DomainException.conflict("COUPON_NOT_STARTED", "活动尚未开始");
+@@ -56,6 +68,18 @@
+             case "SOLD_OUT" -> throw DomainException.conflict("COUPON_SOLD_OUT", "优惠券已领完");
+             default -> throw new IllegalStateException("未知的优惠券准入结果");
+         };
++    }
++
++    private CouponViews.Claim completeDirect(String[] admission, long activityId, long userId) {
++        String requestId = admission[1];
++        var event = new Events(requestId, EventType.COUPON_CLAIM, activityId, Long.parseLong(admission[2]),
++                userId, null, Instant.ofEpochMilli(Long.parseLong(admission[3])));
++        ClaimStatus outcome = transactions.complete(event);
++        transactions.recordOutcome(outcome);
++        if (outcome == ClaimStatus.SUCCEEDED) {
++            return new CouponViews.Claim(requestId, activityId, outcome, "领取成功");
++        }
++        return result(requestId, userId);
+     }
+ 
+     public CouponViews.Claim result(String requestId, long userId) {
+--- a/backend/src/main/java/com/campusfood/coupon/service/CouponStreamRelay.java
++++ b/backend/src/main/java/com/campusfood/coupon/service/CouponStreamRelay.java
+@@ -36,6 +36,9 @@
+ 
+     private final StringRedisTemplate redis;
+     private final ConfirmedPublisher publisher;
++    private final CouponClaimTransactions transactions;
++    private final boolean streamOnly;
++    private final String stream;
+     private final MeterRegistry metrics;
+     private final String consumer = UUID.randomUUID().toString();
+     private final String reclaimMs;
+@@ -44,9 +47,14 @@
+     private long resumeNanos;
+ 
+     CouponStreamRelay(StringRedisTemplate redis, ConfirmedPublisher publisher, MeterRegistry metrics,
++                      CouponClaimTransactions transactions,
++                      @Value("${campusfood.perf.stream-only:false}") boolean streamOnly,
+                       @Value("${campusfood.coupon.reclaim-ms:45000}") long reclaimMs) {
+         this.redis = redis;
+         this.publisher = publisher;
++        this.transactions = transactions;
++        this.streamOnly = streamOnly;
++        this.stream = streamOnly ? CouponKeys.STREAM_ONLY : CouponKeys.STREAM;
+         this.metrics = metrics;
+         this.reclaimMs = Long.toString(reclaimMs);
+     }
+@@ -57,16 +65,16 @@
+             return;
+         }
+         try {
+-            redis.execute(GROUP, List.of(CouponKeys.STREAM), CouponKeys.GROUP);
++            redis.execute(GROUP, List.of(stream), CouponKeys.GROUP);
+             recover();
+             var options = StreamReadOptions.empty().count(BATCH_SIZE);
+-            var at = StreamOffset.create(CouponKeys.STREAM, ReadOffset.lastConsumed());
++            var at = StreamOffset.create(stream, ReadOffset.lastConsumed());
+             var member = Consumer.from(CouponKeys.GROUP, consumer);
+             List<MapRecord<String, String, String>> fresh = redis.<String, String>opsForStream().read(member, options, at);
+             if (fresh != null) {
+                 for (var record : fresh) {
+                     Map<String, String> fields = record.getValue();
+-                    publish(record.getId().getValue(), fields.get("request"), fields.get("user"),
++                    deliver(record.getId().getValue(), fields.get("request"), fields.get("user"),
+                             fields.get("activity"), fields.get("merchant"), fields.get("accepted"));
+                 }
+             }
+@@ -80,25 +88,30 @@
+     }
+ 
+     private void recover() {
+-        List<?> entries = redis.execute(RECLAIM, List.of(CouponKeys.STREAM), CouponKeys.GROUP, consumer,
++        List<?> entries = redis.execute(RECLAIM, List.of(stream), CouponKeys.GROUP, consumer,
+                 reclaimMs, cursor, Integer.toString(BATCH_SIZE));
+         if (entries == null || entries.isEmpty()) {
+             return;
+         }
+         cursor = (String) entries.getFirst();
+         for (int index = 1; index < entries.size(); index += 6) {
+-            publish((String) entries.get(index), (String) entries.get(index + 1), (String) entries.get(index + 2),
++            deliver((String) entries.get(index), (String) entries.get(index + 1), (String) entries.get(index + 2),
+                     (String) entries.get(index + 3), (String) entries.get(index + 4), (String) entries.get(index + 5));
+         }
+     }
+ 
+-    private void publish(String streamId, String requestId, String userId, String activityId, String merchantId,
++    private void deliver(String streamId, String requestId, String userId, String activityId, String merchantId,
+                          String acceptedAt) {
+         var event = new Events(requestId, EventType.COUPON_CLAIM, Long.parseLong(activityId),
+                 Long.parseLong(merchantId), Long.parseLong(userId), null, Instant.ofEpochMilli(Long.parseLong(acceptedAt)));
+-        publisher.publish(event);
+-        // 只有确知已路由且 Confirm 后才从 PEL 删除。发布结果未知时由其他实例按租约重新认领。
+-        redis.execute(ACK, List.of(CouponKeys.STREAM), CouponKeys.GROUP, streamId);
+-        metrics.counter("campusfood.coupon.stream", "result", "confirmed").increment();
++        if (streamOnly) {
++            // Redis Stream 直消费在发券事务提交后确认消息。失败时继续保留 PEL 条目。
++            transactions.recordOutcome(transactions.complete(event));
++        } else {
++            // RabbitMQ 中继在 Broker 确认且成功路由后才确认 Stream 消息。
++            publisher.publish(event);
++        }
++        redis.execute(ACK, List.of(stream), CouponKeys.GROUP, streamId);
++        metrics.counter("campusfood.coupon.stream", "result", streamOnly ? "committed" : "confirmed").increment();
+     }
+ }
+--- a/backend/src/main/resources/lua/coupon_claim.lua
++++ b/backend/src/main/resources/lua/coupon_claim.lua
+@@ -13,6 +13,7 @@
+     return redis.error_reply('INVALID_COUPON_CLAIM')
+ end
+ local user, activity, request = ARGV[1], ARGV[2], ARGV[3]
++local direct = ARGV[4] == '1'
+ local known = redis.call('HGET', KEYS[2], user)
+ if known then
+     return 'KNOWN|' .. string.sub(known, 1, 36)
+@@ -37,9 +38,14 @@
+ if redis.call('EXISTS', KEYS[4]) ~= 0 then return redis.error_reply('COUPON_REQUEST_COLLISION') end
+ 
+ -- Stream 先登记稳定请求号，随后预扣与标记在同一脚本内完成，其他命令观察不到中间态。
+-redis.call('XADD', KEYS[3], '*', 'request', request, 'user', user, 'activity', activity, 'merchant', merchant,
+-        'accepted', string.format('%.0f', now))
++if not direct then
++    redis.call('XADD', KEYS[3], '*', 'request', request, 'user', user, 'activity', activity, 'merchant', merchant,
++            'accepted', string.format('%.0f', now))
++end
+ redis.call('HSET', KEYS[1], 'stock', string.format('%.0f', stock - 1))
+ redis.call('HSET', KEYS[2], user, request .. '|PENDING')
+ redis.call('SET', KEYS[4], user .. '|' .. activity, 'PXAT', string.format('%.0f', expire_ms))
++if direct then
++    return 'DIRECT|' .. request .. '|' .. merchant .. '|' .. string.format('%.0f', now)
++end
+ return 'PENDING|' .. request

@@ -15,22 +15,49 @@ mvn -f backend/pom.xml verify -Dit.test=OrderMySqlIT,CouponClaimsMysqlIT,CouponR
 | 重复下单与支付 | `OrderMySqlIT` | 请求键相同返回同一订单，同一订单只有一条支付流水 |
 | 支付、超时与取消 | `OrderMySqlIT`、`CampusFoodIT` | 支付和取消在截止处竞争，只有获胜迁移释放资源，重复取消无额外库存和券变动 |
 | 取消事务中途失败 | `OrderMySqlIT` | 模拟 Outbox 写入失败，订单、库存和优惠券回滚，扫描任务随后完成取消 |
-| 早到和重复的超时检查 | `OrderServiceTest`、`CampusFoodIT` | 早到检查保留待支付，真实 RabbitMQ TTL/DLX 到期后取消 |
-| Redis Lua 并发申请 | `CouponRedisIT` | 稳定请求号、有限预扣、Stream PEL 重新认领、幂等补偿 |
-| MySQL 最终扣减与重复消息 | `CouponClaimsMysqlIT` | 联合唯一、库存边界和终态幂等；事务中途回滚后同一请求可重送 |
-| Broker 停止后领取 | `CampusFoodIT` | 批次使用 RabbitMQ `stop_app` 和 `start_app`，Redis 暂占在恢复后落库 |
-| 发布路由与确认 | `CampusFoodIT`、`ConfirmedPublisherTest` | 真 Broker 解绑路由产生 mandatory Return；单测覆盖 Confirm 超时和 TTL 值 |
-| 消费 ACK 和重试 | `MessageConsumersTest` | 事务先完成，重试副本确认后 ACK，发布结果不明时保留原消息 |
-| DLQ 和人工重放 | `CampusFoodIT` | 实际重试进入 DLQ 并归档，同店管理员重放，其他店与用户被拒，最终只写入一张券 |
+| 早到和重复的超时检查 | `OrderServiceTest`、`CampusFoodIT` | 核对早到检查保留待支付，重复检查只恢复一次资源 |
+| Redis 滑动窗口并发 | `CouponRedisIT` | 同一活动同一学生的 20 次并发仅放行 5 次，其他学生和活动有独立窗口，到期可以重试 |
+| MySQL 同步发券 | `CouponClaimsMysqlIT` | 30 人抢 5 张，两个会话同时查到本人未领，覆盖唯一键冲突和最后一张。插券后注入失败可回滚库存与券 |
+| Broker 暂停与恢复 | `CampusFoodIT` | 暂停真实 RocketMQ，领券仍可同步使用。订单 Outbox 在 Broker 恢复后补发，逾期订单取消，库存和券释放 |
+| 发布参数与消费重投 | `RocketPublisherTest`、`MessageConsumersTest` | 检查定时消息沿用原截止时间和业务键、普通通知、事务失败重试、归档提交后 ACK |
+| 失败记录重放 | `CampusFoodIT` | 用已归档订单消息验证本店管理员重放、其他商家及用户拒绝、重复重放拒绝 |
+| 一次性取餐 | `OrderMySqlIT`、`CampusFoodIT` | 两名员工并发核销同码，第一笔完成，第二笔返回原回执。错误码、换码、过期和跨店访问均受数据库校验 |
 | 热点回源和缓存失效 | `CampusFoodIT` | 12 个详情请求同时冷读，相近范围内仅一次或少量锁等待回源；暂停真实 Redis 后公开菜单继续读 MySQL，提交后的失效记录保留并于恢复后处理 |
-| Redis 缺席时启动 | 本地独立故障注入 | Redis 端口不可用时公开详情返回 200。启动独立 Redis 后频道订阅恢复，Actuator 返回 UP |
+| 旧请求慢回填、实时可售 | `CampusFoodIT` | 挂起读到旧价的回填任务，提交改价并处理失效后放行。后续读到新价，停业及下架会拒绝详情访问 |
 | WebSocket 鉴权与补拉 | `CampusFoodIT`、浏览器联调 | 付款和催单推送商家，商家状态更新推送用户。主动断开重连后通过 REST 补回状态 |
 | 价格、评价与退款统计 | `OrderMySqlIT`、`CampusFoodIT` | 菜品改价保留历史明细，已完成订单可评价，商家可控制可见性，已拒单退款从营业额扣除 |
 
-在本地 Redis 8.4.0 额外执行 120 次并发申请，包括同一身份的 40 次请求和 80 次不同身份的新请求。库存为 4 时，恰有 4 个预扣，40 次重复请求得到同一编号。之后用真实 Stream 重新认领未确认事件，并检查错误类型和错误请求身份均无法改变库存。
+优惠券专项在独立源码副本使用真实 MySQL 8.4 与 Redis 7.4 执行，5 项事务测试和 2 项限流测试全部通过。另在真实 HTTP 入口连续领取 6 次，前 5 次得到同一券 ID，第 6 次返回 429 `COUPON_RATE_LIMITED`，10 秒后重试查回原券。该活动初始 2 张，最终券包 1 张、余量 1。完整验证的命令与执行结果见[开发进度](14-development-progress.md)。商品详情、领券和下单的负载采样见[JMeter 实测报告](11-performance-report.md)。
 
-商品详情、领取和下单的负载采样见 [JMeter 实测报告](11-performance-report.md)。业务并发测试以持久化行和库存作断言，HTTP 延迟、消息吞吐和消费者 ACK 的指标分别记录。
+## 库存流水和下单重试
+
+运行 `npm --prefix frontend run test:stock-ledger` 前，按 [README](../README.md#查一道菜的库存为什么变了) 启动含演示数据的服务。脚本用 Playwright 的 `route.fetch()` 获取真实 HTTP 200 和原订单号，再断开浏览器连接。它从原标签页刷新，用空购物车上的「确认上次提交」按钮重试，逐项比对两次请求的键、请求体和响应订单号。最后另选一道菜重新结算，验证新的购买得到新的键和订单。
+
+`OrderMySqlIT` 使用真实 MySQL 8.0.44 和事务 Outbox，覆盖同键并发提交、同键改商家/券/备注、主动取消与两个超时检查并发、商家拒单、同数字 ID 的菜品和套餐、同员工两次补货，以及在菜单编辑中更改库存。故障用例在独立测试库给流水表临时加 CHECK 约束，由数据库拒绝指定原因的 INSERT，再断言库存、订单、购物车、用户券和消息表的已提交状态。
+
+从浏览器脚本输出取本次菜品、订单号，在 MySQL 执行下列只读查询。用 `order_detail` 数新建验收菜品关联的订单，可以发现意外换键导致的第二笔下单。
+
+```sql
+SET @dish_id = 8, @order_id = 5;
+SELECT COUNT(DISTINCT order_id) AS orders_for_dish
+FROM order_detail WHERE item_type = 'DISH' AND item_id = @dish_id;
+SELECT status FROM orders WHERE id = @order_id;
+SELECT COUNT(*) AS timeout_tasks FROM message_outbox
+WHERE business_id = @order_id AND event_type = 'ORDER_TIMEOUT';
+SELECT id, reason, order_effect, delta, stock_after, actor_type, actor_id, order_id
+FROM inventory_movement WHERE item_type = 'DISH' AND item_id = @dish_id ORDER BY id;
+SELECT order_effect, COUNT(*) AS entries, SUM(delta) AS portions
+FROM inventory_movement WHERE order_id = @order_id AND item_type = 'DISH' AND item_id = @dish_id
+GROUP BY order_effect;
+SELECT stock FROM dish WHERE id = @dish_id;
+```
+
+在仓库根目录可用 `docker compose exec mysql mysql -ucampusfood -p campusfood` 连接，输入本地 `.env` 的 `DB_PASSWORD`。按订单汇总应包含一条 RESERVE 合计 −2、一条 RELEASE 合计 +2。四条流水含商品建档和员工盘减，最终余额 97。实测编号及总测试数见[开发进度](14-development-progress.md)。
+
+## 历史验证
+
+旧版在本地 Redis 8.4.0 执行过 120 次并发申请，包括同一身份的 40 次请求和 80 次不同身份的新请求。库存为 4 时得到 4 个预扣，40 次重复请求得到同一编号，并对旧 Stream PEL 及补偿流程执行过核验。该记录对应 Redis Stream / RabbitMQ 异步领券版本。
 
 ## 故障覆盖边界
 
-真实 Redis/MySQL/RabbitMQ 集成覆盖真实事务回滚、路由失败、Broker 停止、通知断线与重复处理。提交后 ACK 丢失的窗口由消息单测验证调用顺序，真实数据库测试重放同一业务消息验证幂等：没有通过在 ACK 下一条指令前强行终止 JVM 的方式复刻故障。当前验证使用单节点中间件和多个应用连接，未演练跨主机网络分区、节点选举或持久卷损坏。
+本地验证采用单机 Docker。消费者返回结果的单测覆盖业务失败后的重投和归档，数据库与 HTTP 测试核对最终券、库存和订单状态。跨主机网络分区、Broker 集群选举、数据卷故障与 JVM 在具体 ACK 指令处终止均在本次验证范围之外。

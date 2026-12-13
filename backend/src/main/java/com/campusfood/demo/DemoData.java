@@ -1,6 +1,10 @@
 package com.campusfood.demo;
 
-import com.campusfood.catalog.CatalogInvalidator;
+import com.campusfood.catalog.service.CatalogInvalidator;
+import com.campusfood.order.mapper.InventoryMapper;
+import com.campusfood.order.model.OrderModels.ItemType;
+import com.campusfood.order.model.StockMovement.ActorType;
+import com.campusfood.order.model.StockMovement.Reason;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -15,15 +19,17 @@ import org.springframework.transaction.annotation.Transactional;
 public class DemoData implements ApplicationRunner {
     private final JdbcTemplate jdbc;
     private final CatalogInvalidator invalidator;
+    private final InventoryMapper inventory;
     private final String adminHash;
 
-    public DemoData(JdbcTemplate jdbc, CatalogInvalidator invalidator, BCryptPasswordEncoder encoder,
+    public DemoData(JdbcTemplate jdbc, CatalogInvalidator invalidator, InventoryMapper inventory, BCryptPasswordEncoder encoder,
                     @Value("${campusfood.demo.admin-password}") String password) {
         if (password.isBlank() || password.length() < 8 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
             throw new IllegalArgumentException("启用演示数据时请设置 8 至 72 字节的 DEMO_ADMIN_PASSWORD");
         }
         this.jdbc = jdbc;
         this.invalidator = invalidator;
+        this.inventory = inventory;
         this.adminHash = encoder.encode(password);
     }
 
@@ -50,11 +56,14 @@ public class DemoData implements ApplicationRunner {
         insertDish(merchantId, rice, "麻婆豆腐饭", "软嫩豆腐、豆瓣酱和香辣花椒。", "tofu", "12.80", 45);
         insertDish(merchantId, light, "时蔬鸡肉轻食", "煎鸡胸、当季蔬菜和烤南瓜。", "lowcarb", "17.80", 35);
         long tea = insertDish(merchantId, drinks, "柠檬茶", "现切柠檬与鲜萃红茶，清爽解腻。", "tea", "6.50", 65);
+        int setmealStock = 30;
         jdbc.update("""
                 INSERT INTO setmeal (merchant_id, category_id, name, description, image_url, price, stock)
-                VALUES (?, ?, '招牌午餐套餐', '照烧鸡腿饭与柠檬茶。', '/food/combo.jpg', 21.80, 30)
-                """, merchantId, combos);
+                VALUES (?, ?, '招牌午餐套餐', '照烧鸡腿饭与柠檬茶。', '/food/combo.jpg', 21.80, ?)
+                """, merchantId, combos, setmealStock);
         long setmealId = lastId();
+        inventory.recordMovement(merchantId, ItemType.SETMEAL, setmealId, setmealStock, Reason.PRODUCT_CREATED, null,
+                ActorType.SYSTEM, null);
         jdbc.update("INSERT INTO setmeal_dish (merchant_id, setmeal_id, dish_id, quantity) VALUES (?, ?, ?, 1), (?, ?, ?, 1)",
                 merchantId, setmealId, chicken, merchantId, setmealId, tea);
         jdbc.update("""
@@ -84,7 +93,10 @@ public class DemoData implements ApplicationRunner {
                 INSERT INTO dish (merchant_id, category_id, name, description, image_url, price, stock)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, merchantId, categoryId, name, description, "/food/" + image + ".jpg", new java.math.BigDecimal(price), stock);
-        return lastId();
+        long dishId = lastId();
+        inventory.recordMovement(merchantId, ItemType.DISH, dishId, stock, Reason.PRODUCT_CREATED, null,
+                ActorType.SYSTEM, null);
+        return dishId;
     }
 
     private long lastId() {

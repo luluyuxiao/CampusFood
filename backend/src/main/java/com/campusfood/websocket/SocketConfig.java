@@ -1,6 +1,6 @@
 package com.campusfood.websocket;
 
-import com.campusfood.auth.AuthService;
+import com.campusfood.auth.service.AuthService;
 import com.campusfood.common.DomainException;
 import com.campusfood.common.RedisKeys;
 import io.micrometer.core.instrument.MeterRegistry;

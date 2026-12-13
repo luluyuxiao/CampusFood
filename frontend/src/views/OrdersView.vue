@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ArrowRight, Refresh } from '@element-plus/icons-vue'
+import PickupRedemption from '../components/PickupRedemption.vue'
 import ResourceState from '../components/ResourceState.vue'
 import { useCursorList } from '../composables/cursorList'
 import { dateTime, money, orderLabels, orderTones } from '../format'
@@ -32,6 +33,7 @@ function destination(id: number) {
       <div><h1>{{ admin ? '订单管理' : '我的订单' }}</h1><p class="muted">{{ admin ? '查询订单，安排制作和取餐。' : '查看支付、制作和取餐进度。' }}</p></div>
       <button type="button" class="button button-outline" :disabled="loading" @click="refresh()"><el-icon><Refresh /></el-icon> 刷新</button>
     </div>
+    <PickupRedemption v-if="admin" @redeemed="refresh(true)" />
     <div class="menu-tabs order-tabs" aria-label="订单状态筛选">
       <button type="button" :class="{ selected: !status }" :aria-pressed="!status" @click="status = ''">全部订单</button>
       <button v-for="[key, label] in statuses" :key="key" type="button" :class="{ selected: status === key }" :aria-pressed="status === key" @click="status = key">{{ label }}</button>

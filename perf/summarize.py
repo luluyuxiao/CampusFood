@@ -21,7 +21,19 @@ def summarize(rows):
     timespan = max(1, finish - start)
     errors = sum(row["success"].lower() != "true" for row in rows)
     outcomes = Counter(row.get("businessCode") or row["responseCode"] for row in rows)
+    groups = defaultdict(list)
+    for row in rows:
+        if row["success"].lower() == "true" and row.get("businessStatus") == "AVAILABLE":
+            groups["available"].append(int(row["elapsed"]))
+        elif row.get("businessCode") == "COUPON_SOLD_OUT":
+            groups["soldOut"].append(int(row["elapsed"]))
+    coupon_latency = {}
+    for name, times in groups.items():
+        times.sort()
+        coupon_latency[name] = {"samples": len(times), "p95Ms": percentile(times, .95),
+                                "meanMs": round(statistics.mean(times), 2)}
     return {
+        **({"couponLatency": coupon_latency} if coupon_latency else {}),
         "samples": len(rows),
         "qps": round(len(rows) * 1000 / timespan, 2),
         "meanMs": round(statistics.mean(elapsed), 2),

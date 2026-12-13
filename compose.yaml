@@ -37,22 +37,68 @@ services:
       retries: 20
     restart: unless-stopped
 
-  rabbitmq:
-    image: rabbitmq:4.4.1-management-alpine
+  namesrv:
+    image: apache/rocketmq:5.3.3
     environment:
-      RABBITMQ_DEFAULT_USER: campusfood
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
-    ports:
-      - "127.0.0.1:${RABBITMQ_PORT:-25672}:5672"
-      - "127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-25673}:15672"
-    volumes:
-      - rabbit-data:/var/lib/rabbitmq
+      JAVA_OPT_EXT: "-Xms128m -Xmx128m -Xmn32m -XX:ActiveProcessorCount=2"
+    command: ["sh", "mqnamesrv"]
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ["CMD", "bash", "-c", "true >/dev/tcp/127.0.0.1/9876"]
       interval: 5s
-      timeout: 5s
-      retries: 24
+      timeout: 3s
+      retries: 30
     restart: unless-stopped
+
+  rocketmq-broker:
+    build: ./deploy/rocketmq
+    environment:
+      NAMESRV_ADDR: namesrv:9876
+      JAVA_OPT_EXT: "-Xms384m -Xmx512m -Xmn128m -XX:MaxDirectMemorySize=256m -XX:ActiveProcessorCount=4"
+    command: ["sh", "mqbroker", "-c", "/tmp/broker.conf"]
+    volumes:
+      - rocket-data:/home/rocketmq/store
+      - ./deploy/rocketmq/broker.conf:/tmp/broker.conf:ro
+    depends_on:
+      namesrv:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "true >/dev/tcp/127.0.0.1/10911"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  rocketmq:
+    image: apache/rocketmq:5.3.3
+    environment:
+      NAMESRV_ADDR: namesrv:9876
+      JAVA_OPT_EXT: "-Xms192m -Xmx256m -Xmn64m -XX:ActiveProcessorCount=2"
+    command: ["sh", "mqproxy", "-pm", "CLUSTER", "-pc", "/tmp/proxy.json"]
+    volumes:
+      - ./deploy/rocketmq/proxy.json:/tmp/proxy.json:ro
+    ports:
+      - "127.0.0.1:${ROCKETMQ_PROXY_PORT:-18081}:8081"
+    depends_on:
+      rocketmq-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "bash", "-c", "true >/dev/tcp/127.0.0.1/8081"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  rocketmq-init:
+    image: apache/rocketmq:5.3.3
+    environment:
+      NAMESRV_ADDR: namesrv:9876
+      _JAVA_OPTIONS: "-Xms64m -Xmx128m -Xmn32m -XX:ActiveProcessorCount=2"
+    volumes:
+      - ./deploy/rocketmq/init.sh:/tmp/init.sh:ro
+    command: ["sh", "/tmp/init.sh"]
+    depends_on:
+      rocketmq-broker:
+        condition: service_healthy
 
   backend:
     build:
@@ -67,10 +113,10 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD}
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_PORT: 5672
-      RABBITMQ_USERNAME: campusfood
-      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+      ROCKETMQ_ENDPOINTS: rocketmq:8081
+      CAMPUSFOOD_ORDER_PAYMENT_WINDOW_SECONDS: ${ORDER_PAYMENT_WINDOW_SECONDS:-900}
+      COUPON_RATE_WINDOW_MS: ${COUPON_RATE_WINDOW_MS:-10000}
+      COUPON_RATE_MAX_REQUESTS: ${COUPON_RATE_MAX_REQUESTS:-5}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
       DEMO_ENABLED: ${DEMO_ENABLED:-false}
       DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
@@ -82,7 +128,7 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      rabbitmq:
+      rocketmq:
         condition: service_healthy
     restart: unless-stopped
 
@@ -102,4 +148,4 @@ services:
 volumes:
   mysql-data:
   redis-data:
-  rabbit-data:
+  rocket-data:

@@ -31,9 +31,24 @@
 | POST /admin/products | ProductInput | Product |
 | PUT /admin/products/{type}/{id} | ProductInput，库存使用 stockDelta，页面用差值提交 | Product |
 | PATCH /admin/products/{type}/{id}/stock | {delta} | Product |
+| GET /admin/products/{type}/{id}/stock-movements | 本店 STAFF、ADMIN。可选 `beforeId`、`limit`，默认 30 条，最多 100 条 | StockMovement[] |
 | PATCH /admin/products/{type}/{id}/availability | {available} | Product |
 
 Product 为 {id,type,categoryId,name,description,imageUrl,price,stock,available,items:[{dishId,name,quantity}],reviews?}。ProductInput 为 {type,categoryId,name,description,imageUrl,price,stock,available,items:[{dishId,quantity}]}，stock 在创建时使用。编辑商品的库存通过独立库存入口提交，PUT 只改菜单属性，可选 stockDelta 仅作库存变动。可售库存按商品分别管理，套餐 SKU 为独立已备份数，items 用于展示说明。
+
+`StockMovement` 包含 `id, merchantId, type, productId, delta, stockAfter, reason, orderId, actorType, actorId, actorName, createdAt`。按时间、流水 ID 倒序返回。翻页传本页最后一条的 `id`。路径中的商品类型为 `DISH` 或 `SETMEAL`，店铺取自员工登录态，跨店或商品不存在返回 404。调整库存沿用 ADMIN 权限，提交正数补货、负数扣减。独立的两次手工提交各生成一条有自己 ID 的流水。
+
+| reason | 含义 | 操作来源 |
+|---|---|---|
+| OPENING_BALANCE | V5 上线时的商品余额 | SYSTEM |
+| PRODUCT_CREATED | 新建商品的初始库存 | EMPLOYEE 或演示初始化的 SYSTEM |
+| ORDER_RESERVED | 下单预留 | USER |
+| USER_CANCELLED | 用户取消，回补库存 | USER |
+| ORDER_EXPIRED | 待支付订单过期，回补库存 | SYSTEM |
+| MERCHANT_REJECTED | 商家拒单，回补库存 | EMPLOYEE |
+| MANUAL_ADJUSTMENT | 员工手工盘点或补货 | EMPLOYEE |
+
+订单相关记录均带 `orderId`。人工操作可用 `actorId` 定位具体员工，`actorName` 展示当前员工姓名。系统操作的 `actorId` 为空。
 
 ## 购物车及订单
 
@@ -49,12 +64,16 @@ Product 为 {id,type,categoryId,name,description,imageUrl,price,stock,available,
 | POST /orders/{id}/cancel | 用户手动取消待支付 | Order |
 | POST /orders/{id}/urge | 商家已收款且尚未取餐 | Order |
 | POST /orders/{id}/reviews | {orderDetailId,rating,comment} | Review |
+| POST /orders/{id}/pickup-code | USER，本人 READY 订单；每次签发替换旧码 | {orderId,code,expiresAt} |
+| POST /admin/orders/pickup/redeem | 本店 STAFF 或 ADMIN，{code} | {orderId,alreadyPickedUp,redeemedAt} |
 | GET /admin/orders | ?status=&beforeId=&limit=，当前商家 | Order[] |
 | GET /admin/orders/{id} | 当前商家 | Order |
-| POST /admin/orders/{id}/transition | {action,reason?}；ACCEPT、REJECT、READY、COMPLETE | Order |
+| POST /admin/orders/{id}/transition | {action,reason?,pickupCode?}，ACCEPT、REJECT、READY。COMPLETE 必须提交本订单的 pickupCode，并调用同一核销事务 | Order |
 | GET /admin/reviews | ?beforeId=&limit= | Review[] |
 | PATCH /admin/reviews/{id} | {visible} | Review |
 | GET /admin/stats | ?days=7，管理端 | {revenue,orderCount,completedCount,daily:[{date,revenue,orderCount}],popular:[{name,quantity}]} |
+
+首次结算与提交结果未知时的重试，使用同一个 `Idempotency-Key` 和原始请求体。即使购物车已清空，重试仍返回原订单。相同用户和键若改变商家、优惠券或规范化后的备注，返回 HTTP 409 `IDEMPOTENCY_KEY_REUSED`。确认结果后再发起新的购买，页面会生成新键。
 
 CartItem 为 {type,productId,name,imageUrl,price,quantity,stock,available,lineTotal}。Order 为 {id,merchantId,merchantName,status,subtotal,discount,total,expireAt,createdAt,paidAt,remark,cancelReason,lastUrgedAt,details:[{id,type,productId,name,unitPrice,quantity,lineTotal,reviewed}],couponId}。状态为 PENDING_PAYMENT、PAID、PREPARING、READY、COMPLETED、CANCELLED。Review 为 {id,orderId,orderDetailId,productName,rating,comment,displayName,visible,createdAt}。模拟支付幂等回调采用同一个归属与状态受控的支付事务入口，前端只调用 /pay。
 
@@ -63,17 +82,18 @@ CartItem 为 {type,productId,name,imageUrl,price,quantity,stock,available,lineTo
 | 方法及路径 | 请求或说明 | data |
 |---|---|---|
 | GET /coupons/activities | ?merchantId= | Activity[] |
-| POST /coupons/activities/{id}/claim | USER | {requestId,activityId,status,message?} |
-| GET /coupons/claims/{requestId} | USER，申请归属 | {requestId,activityId,status,message?} |
+| POST /coupons/activities/{id}/claim | USER，HTTP 200 返回本人已提交的券 | {id,activityId,title,amount,threshold,status,validUntil} |
+| GET /coupons/claims/{requestId} | USER，仅本人历史异步申请 | {requestId,activityId,status,message?} |
 | GET /coupons/mine | ?merchantId= | [{id,activityId,title,amount,threshold,status,validUntil}] |
 | GET /admin/coupons/activities | 当前商家 | Activity[] |
 | POST /admin/coupons/activities | {title,totalStock,amount,threshold,startAt,endAt,validUntil} | Activity |
 | PATCH /admin/coupons/activities/{id}/stock | {delta}，安全调整或显式拒绝活跃中调整 | Activity |
-| POST /admin/coupons/activities/{id}/warm | 恢复检查与预热 | Activity |
 | GET /admin/outbox | ?status=&limit= | [{id,businessId,eventType,status,attempts,nextAttemptAt,createdAt,lastError}] |
 | POST /admin/outbox/{id}/retry | 重试当前商家已失败消息 | null |
 
-Activity 为 {id,merchantId,title,totalStock,stock,amount,threshold,startAt,endAt,validUntil}。申请状态 PENDING、SUCCEEDED、FAILED，领取前置拒绝使用业务错误响应。用户券状态 AVAILABLE、LOCKED、USED，过期展示 EXPIRED。
+Activity 为 {id,merchantId,title,totalStock,stock,amount,threshold,startAt,endAt,validUntil}。旧申请保留 PENDING、SUCCEEDED、FAILED 历史状态。新申请在限流范围内重试返回同一用户券。429 为 COUPON_RATE_LIMITED，409 区分 COUPON_SOLD_OUT、COUPON_NOT_STARTED 和 COUPON_ENDED。用户券状态 AVAILABLE、LOCKED、USED，过期展示 EXPIRED。
+
+取餐凭据默认有效 120 秒。错误码、已换领的码或外店码返回 404 PICKUP_CODE_INVALID，过期返回 409 PICKUP_CODE_EXPIRED。已核销的同一码在本店重扫返回原核销时间和 alreadyPickedUp=true，缺少凭据的 COMPLETE 返回 400 PICKUP_CODE_REQUIRED。
 
 ## WebSocket
 
@@ -82,6 +102,6 @@ POST /auth/ws-ticket 获得 {ticket}，连接 `/ws/orders?ticket=...`。浏览�
 ## Java 模块约定
 
 - `com.campusfood.common.ApiResponse.success(value)` 和 `DomainException(HttpStatus status, String code, String message)`，另有静态方法 `badRequest(code,message)`、`conflict(code,message)`、`notFound(code,message)`、`unavailable(code,message)`。
-- `com.campusfood.auth.RequestUser.require()` 返回 `Principal(long id, String username, String displayName, Role role, Long merchantId, String sessionId)`；`RequestUser.user()` 限制 USER，`RequestUser.staff()` 限制 STAFF/ADMIN，`RequestUser.admin()` 限制 ADMIN。所有 /admin 路径额外在拦截器拒绝 USER。
+- `com.campusfood.auth.RequestUser.require()` 返回 `Principal(long id, String username, String displayName, Role role, Long merchantId, String sessionId)`，类型位于 `com.campusfood.auth.model`。`RequestUser.user()` 限制 USER，`RequestUser.staff()` 限制 STAFF/ADMIN，`RequestUser.admin()` 限制 ADMIN。所有 /admin 路径额外在拦截器拒绝 USER。
 - V1 表 `merchant(id,name,description,address,enabled)`，`user(id,username,password_hash,display_name,enabled,created_at)`，`employee(id,merchant_id,username,password_hash,display_name,role,enabled,created_at)`，`category(id,merchant_id,name,sort)`，`dish`、`setmeal` 共有 `id,merchant_id,category_id,name,description,image_url,price,stock,available,updated_at`，`setmeal_dish(setmeal_id,dish_id,quantity)`。商品 type 字符串 DISH/SETMEAL。
-- 订单消息统一由 `messaging.OutboxService.enqueue(eventType, businessId, merchantId, userId, status, availableAt)` 在业务事务内写入，eventType 用 ORDER_TIMEOUT、NEW_ORDER、ORDER_UPDATED、ORDER_URGED，businessId 为订单 long id，status 可空，availableAt 为 UTC Instant（超时传订单截止时间，通知传当前时间）。消费者调用 `order.OrderService.expire(long orderId)` 或 `websocket.OrderSocket.notify(String eventId,String type,long orderId,long merchantId,long userId,String status)`。订单超时提前到达由定时扫描兜底。
+- 订单事务调用 `com.campusfood.messaging.service.OutboxService` 写入消息。`orderTimeout(orderId, merchantId, expireAt)` 记录待支付的 UTC 截止时间，`orderNotification(type, orderId, merchantId, userId, status)` 记录新单、状态变更和催单通知。消费者调用 `com.campusfood.order.service.OrderService.expire(long orderId)` 或 `com.campusfood.websocket.OrderSocket.notify(String eventId, String type, long orderId, long merchantId, long userId, String status)`。订单超时提前到达由定时扫描兜底。

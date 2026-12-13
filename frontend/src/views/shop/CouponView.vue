@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Clock, Ticket } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useActions, useClock, useResource } from '../../composables/requests'
 import { countdown, couponLabels, dateTime, money, remaining } from '../../format'
-import { ApiError, request } from '../../http'
-import type { Activity, Claim, Coupon } from '../../models'
+import { request } from '../../http'
+import type { Activity, Coupon } from '../../models'
 import { useSessionStore } from '../../stores/session'
 import { useShopStore } from '../../stores/shop'
 import MerchantPicker from '../../components/MerchantPicker.vue'
@@ -21,11 +21,6 @@ const tab = ref<'activities' | 'mine'>('activities')
 const { data: activities, loading, error, load, clear } = useResource<Activity[]>([])
 const mine = useResource<Coupon[]>([])
 const { pending, run } = useActions()
-const claims = ref<Record<number, Claim>>({})
-const claimStorage = computed(() => `campusfood.claims.${auth.user?.id}`)
-const timers = new Map<number, number>()
-let pollController = new AbortController()
-
 function loadActivities() {
   const merchantId = shop.merchant?.id
   if (!merchantId) return clear()
@@ -38,80 +33,21 @@ function loadMine() {
   void mine.load(signal => request<Coupon[]>('/coupons/mine', { params: { merchantId }, signal }))
 }
 
-function persistClaims() {
-  try { sessionStorage.setItem(claimStorage.value, JSON.stringify(claims.value)) } catch { /* optional persistence */ }
-}
-
-function saveClaim(claim: Claim) {
-  claims.value[claim.activityId] = claim
-  persistClaims()
-}
-
-function stopPolling() {
-  for (const timer of timers.values()) window.clearTimeout(timer)
-  timers.clear()
-  pollController.abort()
-  pollController = new AbortController()
-}
-
-function poll(claim: Claim, delay = 1000) {
-  if (claim.status !== 'PENDING') return
-  const previous = timers.get(claim.activityId)
-  if (previous !== undefined) window.clearTimeout(previous)
-  const signal = pollController.signal
-  timers.set(claim.activityId, window.setTimeout(async () => {
-    timers.delete(claim.activityId)
-    const nextDelay = Math.min(8000, delay * 1.5)
-    try {
-      const result = await request<Claim>(`/coupons/claims/${encodeURIComponent(claim.requestId)}`, { signal })
-      if (signal.aborted) return
-      saveClaim(result)
-      if (result.status === 'PENDING') poll(result, nextDelay)
-      else {
-        if (result.status === 'SUCCEEDED') ElMessage.success('优惠券领取成功')
-        else ElMessage.warning(result.message || '本次领取未成功')
-        loadMine()
-        loadActivities()
-      }
-    } catch (failure) {
-      if (signal.aborted) return
-      if (failure instanceof ApiError && failure.code === 'COUPON_REQUEST_NOT_FOUND') {
-        delete claims.value[claim.activityId]
-        persistClaims()
-        ElMessage.warning('暂未查询到领取申请，请刷新领券活动后重试')
-        loadMine()
-        loadActivities()
-      } else {
-        poll(claim, nextDelay)
-      }
-    }
-  }, delay))
-}
-
-watch(() => auth.token, () => {
-  stopPolling()
-  claims.value = {}
-  if (auth.user?.role === 'USER') {
-    try {
-      claims.value = JSON.parse(sessionStorage.getItem(claimStorage.value) || '{}') as Record<number, Claim>
-    } catch { /* this page starts with an empty claim history */ }
-    for (const value of Object.values(claims.value)) poll(value)
-  }
+watch([() => shop.merchant?.id, () => auth.token], () => {
+  mine.clear()
+  clear()
+  loadActivities()
   loadMine()
 }, { immediate: true })
-watch(() => shop.merchant?.id, () => { mine.clear(); clear(); loadActivities(); loadMine() }, { immediate: true })
-onScopeDispose(stopPolling)
 
 function claimState(activity: Activity) {
-  const current = claims.value[activity.id]
-  if (current?.status === 'SUCCEEDED' || mine.data.value.some(coupon => coupon.activityId === activity.id)) return 'CLAIMED'
-  if (current?.status === 'PENDING') return 'PENDING'
+  if (mine.data.value.some(coupon => coupon.activityId === activity.id)) return 'CLAIMED'
   if (Date.parse(activity.startAt) > now.value) return 'UPCOMING'
   if (Date.parse(activity.endAt) <= now.value) return 'ENDED'
   return activity.stock > 0 ? 'OPEN' : 'SOLD_OUT'
 }
 
-const activityLabels = { CLAIMED: '已领取', PENDING: '领取处理中', UPCOMING: '尚未开始', ENDED: '活动已结束', OPEN: '立即领取', SOLD_OUT: '已领完' }
+const activityLabels = { CLAIMED: '已领取', UPCOMING: '尚未开始', ENDED: '活动已结束', OPEN: '立即领取', SOLD_OUT: '已领完' }
 
 function claim(activity: Activity) {
   if (auth.user?.role !== 'USER') {
@@ -119,14 +55,14 @@ function claim(activity: Activity) {
     return
   }
   const token = auth.token
-  const signal = pollController.signal
   void run(String(activity.id), async () => {
-    const result = await request<Claim>(`/coupons/activities/${activity.id}/claim`, { method: 'POST', signal })
-    if (token !== auth.token || signal.aborted) return
-    saveClaim(result)
-    if (result.status === 'PENDING') poll(result)
-    else {
-      if (result.status === 'SUCCEEDED') ElMessage.success('优惠券领取成功')
+    try {
+      const coupon = await request<Coupon>(`/coupons/activities/${activity.id}/claim`, { method: 'POST' })
+      if (token !== auth.token || activity.merchantId !== shop.merchant?.id) return
+      mine.data.value = [coupon, ...mine.data.value.filter(item => item.id !== coupon.id)]
+      ElMessage.success(`${coupon.title} · ${couponLabels[coupon.status]}`)
+    } finally {
+      loadActivities()
       loadMine()
     }
   })
@@ -155,7 +91,6 @@ function claim(activity: Activity) {
             <span v-if="claimState(activity) === 'UPCOMING'" class="ticket-time"><el-icon><Clock /></el-icon> {{ countdown(remaining(activity.startAt, now)) }} 后开始</span>
             <span v-else-if="claimState(activity) === 'OPEN'" class="ticket-time"><el-icon><Clock /></el-icon> {{ countdown(remaining(activity.endAt, now)) }} 后结束</span>
             <span v-else class="ticket-time">{{ dateTime(activity.endAt) }} 截止</span>
-            <small v-if="claims[activity.id]?.status === 'FAILED'" class="inline-error">{{ claims[activity.id].message || '上次领取失败' }}</small>
             <button type="button" class="button button-green button-small" :disabled="pending.has(String(activity.id)) || claimState(activity) !== 'OPEN'" @click="claim(activity)">
               {{ pending.has(String(activity.id)) ? '正在提交…' : activityLabels[claimState(activity)] }}
             </button>

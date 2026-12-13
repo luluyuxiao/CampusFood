@@ -6,7 +6,6 @@ import csv
 import datetime as dt
 import json
 import os
-import time
 import urllib.error
 import urllib.request
 import uuid
@@ -51,18 +50,18 @@ def admin(api):
     return session["accessToken"], session["user"]["merchantId"]
 
 
-def create_coupon(api, token, label, stock):
+def create_coupon(api, token, label, stock, *, reference_time=None):
     now = dt.datetime.now(dt.timezone.utc)
+    reference_time = reference_time or now
     activity = api.request("POST", "/admin/coupons/activities", {
         "title": f"压测券 {label}",
         "totalStock": stock,
         "amount": 2,
         "threshold": 8,
-        "startAt": (now - dt.timedelta(minutes=1)).isoformat(),
-        "endAt": (now + dt.timedelta(hours=1)).isoformat(),
-        "validUntil": (now + dt.timedelta(hours=2)).isoformat(),
+        "startAt": (min(now, reference_time) - dt.timedelta(minutes=1)).isoformat(),
+        "endAt": (max(now, reference_time) + dt.timedelta(hours=1)).isoformat(),
+        "validUntil": (max(now, reference_time) + dt.timedelta(hours=2)).isoformat(),
     }, token)
-    api.request("POST", f"/admin/coupons/activities/{activity['id']}/warm", token=token)
     return activity["id"]
 
 
@@ -82,7 +81,7 @@ def create_product(api, token, label, stock):
     return product["id"]
 
 
-def prepare(args):
+def prepare(args, *, coupon_reference_time=None):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     fixture_path = output / "fixture.json"
@@ -111,7 +110,7 @@ def prepare(args):
         merchant_id = current_merchant
         stock = args.stock if args.stock is not None else max(1, args.accounts // 2)
         if args.scenario == "coupon":
-            activity_id = create_coupon(api, token, batch, stock)
+            activity_id = create_coupon(api, token, batch, stock, reference_time=coupon_reference_time)
         else:
             product_id = create_product(api, token, batch, stock)
 
@@ -184,11 +183,7 @@ def verify(args):
             rows = api.request("GET", f"/coupons/mine?merchantId={merchant_id}", token=account["token"])
             return sum(coupon["activityId"] == activity_id for coupon in rows)
 
-        deadline = time.monotonic() + args.timeout
         stock = remaining_stock()
-        while stock > expected_stock and time.monotonic() < deadline:
-            time.sleep(0.5)
-            stock = remaining_stock()
     else:
         def buyer_count(account):
             rows = api.request("GET", "/orders", token=account["token"])
@@ -232,7 +227,6 @@ def main():
     start.set_defaults(action=prepare)
     check = commands.add_parser("verify")
     check.add_argument("--fixture", type=Path, required=True)
-    check.add_argument("--timeout", type=positive, default=60)
     check.add_argument("--parallel", type=positive, default=8)
     check.set_defaults(action=verify)
     args = parser.parse_args()

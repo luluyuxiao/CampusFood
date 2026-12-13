@@ -10,7 +10,6 @@ fi
     printf 'MYSQL_ROOT_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf 'REDIS_PASSWORD=%s\n' "$(openssl rand -hex 24)"
-    printf 'RABBITMQ_PASSWORD=%s\n' "$(openssl rand -hex 24)"
     printf 'JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
     printf 'DEMO_ENABLED=true\n'
     printf 'DEMO_ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 12)"

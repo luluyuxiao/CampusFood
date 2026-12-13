@@ -63,8 +63,13 @@ try {
     vars.put('businessStatus', body.data instanceof Map ? (body.data.status ?: '').toString() : '')
     String http = prev.getResponseCode()
     String scenario = vars.get('scenario')
-    String expectedHttp = scenario == 'coupon' ? '202' : '200'
-    boolean accepted = http == expectedHttp && code == 'OK'
+    boolean historicalClaim = scenario == 'coupon' && props.getProperty('legacyCoupon', 'false') == 'true'
+    boolean accepted = http == (historicalClaim ? '202' : '200') && code == 'OK'
+    if (accepted && scenario == 'coupon' && !historicalClaim) {
+        accepted = body.data instanceof Map && body.data.id instanceof Number &&
+                body.data.activityId == Long.parseLong(props.getProperty('activityId', '1')) &&
+                body.data.status == 'AVAILABLE'
+    }
     boolean soldOut = http == '409' && (
         (scenario == 'coupon' && code == 'COUPON_SOLD_OUT') ||
         (scenario == 'order' && code == 'STOCK_INSUFFICIENT')

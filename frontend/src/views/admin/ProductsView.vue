@@ -4,6 +4,7 @@ import { Plus, Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import FoodPhoto from '../../components/FoodPhoto.vue'
 import ResourceState from '../../components/ResourceState.vue'
+import StockMovements from '../../components/StockMovements.vue'
 import { useActions, useResource } from '../../composables/requests'
 import { money, productLabels } from '../../format'
 import { request } from '../../http'
@@ -23,6 +24,8 @@ const editor = ref(false)
 const id = ref<number>()
 const stockItem = ref<Product>()
 const stockEditor = ref(false)
+const historyProduct = ref<Product>()
+const historyOpen = ref(false)
 const delta = ref(0)
 
 interface FormItem { key: number; dishId?: number; quantity: number }
@@ -82,6 +85,11 @@ function openInventory(product: Product) {
   stockEditor.value = true
 }
 
+function openHistory(product: Product) {
+  historyProduct.value = product
+  historyOpen.value = true
+}
+
 function adjustInventory() {
   const item = stockItem.value
   if (!item || !delta.value) return
@@ -114,8 +122,18 @@ function adjustInventory() {
       <el-table-column label="价格" min-width="90"><template #default="{ row }">¥{{ money(row.price) }}</template></el-table-column>
       <el-table-column prop="stock" label="可售库存" min-width="90" />
       <el-table-column label="状态" min-width="88"><template #default="{ row }"><el-tag :type="row.available ? 'success' : 'info'">{{ row.available ? '已上架' : '已下架' }}</el-tag></template></el-table-column>
-      <el-table-column v-if="canEdit" label="操作" min-width="230"><template #default="{ row }"><el-button link type="primary" @click="edit(row)">编辑</el-button><el-button link type="primary" @click="openInventory(row)">调整库存</el-button><el-button link :type="row.available ? 'danger' : 'success'" :loading="pending.has(`${row.type}:${row.id}`)" @click="toggle(row)">{{ row.available ? '下架' : '上架' }}</el-button></template></el-table-column>
+      <el-table-column label="操作" :min-width="canEdit ? 260 : 100"><template #default="{ row }">
+        <el-button link type="primary" @click="openHistory(row)">库存明细</el-button>
+        <template v-if="canEdit">
+          <el-button link type="primary" @click="edit(row)">编辑</el-button>
+          <el-button link type="primary" @click="openInventory(row)">调整库存</el-button>
+          <el-button link :type="row.available ? 'danger' : 'success'" :loading="pending.has(`${row.type}:${row.id}`)" @click="toggle(row)">{{ row.available ? '下架' : '上架' }}</el-button>
+        </template>
+      </template></el-table-column>
     </el-table></div>
+    <el-dialog v-model="historyOpen" :title="`库存明细 · ${historyProduct?.name || ''}`" width="min(94vw, 960px)" destroy-on-close>
+      <StockMovements v-if="historyProduct" :key="`${historyProduct.type}:${historyProduct.id}`" :product="historyProduct" />
+    </el-dialog>
     <el-dialog v-model="editor" :title="id ? '编辑商品' : '新建商品'" width="min(92vw, 600px)" :close-on-click-modal="false">
       <form class="field-stack" @submit.prevent="save">
         <div class="form-columns"><div class="field-stack"><label for="product-type">类型</label><el-select id="product-type" v-model="form.type" :disabled="!!id"><el-option label="菜品" value="DISH" /><el-option label="套餐" value="SETMEAL" /></el-select></div>

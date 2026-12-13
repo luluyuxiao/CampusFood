@@ -24,7 +24,7 @@ sequenceDiagram
 
 `AuthService` 通过 JJWT 签发 HS256 JWT，包含 subject、issuer、签发及过期时间、入口类型和随机会话 ID。会话键 `cf:auth:session:<uuid>` 存入口、账号 ID、版本，与凭证同期过期。JWT 负责识别受信凭证，Redis 负责在线状态和主动退出。退出删除会话键，停用和权限变化影响后续验证。默认两小时后重新登录，部署者可配置 TTL。
 
-`AuthWebConfig` 的拦截器绑定 `RequestUser`，同步结束和异步移交线程时均执行 `remove()`。后台定时器、RabbitMQ 消费者和 WebSocket 由参数或握手保存各自身份。管理端通过 `RequestUser.staff()` 或 `RequestUser.admin()` 获得身份与商家，用户端通过 `RequestUser.user()` 获得用户 ID。Service 和 Mapper 进一步限定订单及优惠券归属。员工权限调整先锁商家行再核对操作人，避免两名管理员同时撤销对方权限。
+`AuthWebConfig` 的拦截器绑定 `RequestUser`，同步结束和异步移交线程时均执行 `remove()`。后台定时器、RocketMQ 消费者和 WebSocket 由参数或握手保存各自身份。管理端通过 `RequestUser.staff()` 或 `RequestUser.admin()` 获得身份与商家，用户端通过 `RequestUser.user()` 获得用户 ID。Service 和 Mapper 进一步限定订单及优惠券归属。员工权限调整先锁商家行再核对操作人，避免两名管理员同时撤销对方权限。
 
 短寿命无状态 JWT 简化服务端组件，签发后需要等待过期才能撤销。纯随机会话凭据也支持即时撤销，但每次请求都要以随机句柄访问状态存储并据此确认身份。可以增加刷新凭据轮换和被盗凭据检测，当前实现以短期 Access Token 和显式重登降低会话策略复杂度。Redis 暂时不可用时私有接口返回 503，菜单公开读取继续工作。注册账号行已经提交时，签发失败可以在会话服务恢复后用新密码登录。
 

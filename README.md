@@ -20,10 +20,37 @@ docker compose up -d --build --wait
 
 如果容器内 Maven 下载受阻，可[使用本机已构建的 JAR](docs/12-deployment-guide.md#使用本机已构建的后端-jar)启动整套 Compose。
 
+## 从午餐券走到取餐核销
+
+1. 学生在用户端注册，进入「优惠券」领取演示的满 20 减 5 午餐券。「我的优惠券」立即显示可用。
+2. 把番茄牛腩饭加入购物车，结算时选择午餐券。提交订单，确认模拟支付。
+3. 在另一个标签页登录商家端，在「订单管理」打开该订单，依次接单、制作完成。学生订单页收到待取餐提醒后点击「出示取餐码」。
+4. 商家进入「取餐核销」，用扫码枪输入、粘贴学生展示的凭据，或读取二维码截图，点击「核销取餐码」。同码重扫显示已取餐。
+
+已有旧版数据的环境，请先完成[旧领券请求排空](docs/06-coupon-seckill.md)及[订单消息切换](docs/08-rocketmq-reliability.md)，再启动新版。
+
+## 查一道菜的库存为什么变了
+
+商家登录后进入「菜品与套餐」，搜索商品并点击该行的「库存明细」。普通员工和管理员都能查看本店商品的变动原因、份数、余额、操作人及关联订单。管理员通过「调整库存」输入正数补货或负数盘减。已有 V4 数据的部署先按[库存期初迁移步骤](docs/12-deployment-guide.md#库存流水从-v4-升级至-v5)切换。
+
+在演示环境可用 Chrome 复现一次响应丢失。下面的命令让新订单在 60 秒后超时。脚本通过页面新建一道 100 份的菜，购买 2 份，拦截后端已经提交的成功响应，刷新购物车并点「确认上次提交」。随后等待超时、重复取消，再以管理员身份盘减 3 份。最终应看到 97 份库存及 4 条流水。
+
+```bash
+./scripts/init-dev-env.sh
+ORDER_PAYMENT_WINDOW_SECONDS=60 docker compose up -d --build --wait
+set -a
+. ./.env
+set +a
+npm --prefix frontend ci
+npm --prefix frontend run test:stock-ledger
+```
+
+脚本默认访问 `http://localhost:8081`，自定义端口时设置 `JOURNEY_WEB_URL`。可通过 `INVENTORY_STAFF_USERNAME`、`INVENTORY_STAFF_PASSWORD` 指定本店普通员工验证分页，通过 `INVENTORY_OTHER_USERNAME`、`INVENTORY_OTHER_PASSWORD` 指定另一家店的员工验证跨店访问。常规启动的支付窗口为 15 分钟。[数据库验收与复核 SQL](docs/10-concurrency-testing.md#库存流水和下单重试)
+
 ## 开发与验证
 
 ```bash
-docker compose up -d --wait mysql redis rabbitmq
+docker compose up -d --build --wait mysql redis rocketmq
 set -a
 . ./.env
 set +a
@@ -41,4 +68,18 @@ Testcontainers 会在可访问 Docker 的环境中执行真实服务测试。[�
 
 ## 技术文档
 
-[系统架构](docs/02-system-architecture.md) · [数据库](docs/03-database-design.md) · [身份认证](docs/04-authentication.md) · [菜单缓存](docs/05-cache-design.md) · [优惠券秒杀](docs/06-coupon-seckill.md) · [订单状态机](docs/07-order-lifecycle.md) · [消息可靠性](docs/08-rabbitmq-reliability.md) · [实时通信](docs/09-websocket.md) · [部署](docs/12-deployment-guide.md) · [面试问答](docs/13-interview-questions.md) · [开发进度](docs/14-development-progress.md)
+[系统架构](docs/02-system-architecture.md) · [数据库](docs/03-database-design.md) · [身份认证](docs/04-authentication.md) · [菜单缓存](docs/05-cache-design.md) · [优惠券秒杀](docs/06-coupon-seckill.md) · [订单状态机](docs/07-order-lifecycle.md) · [消息可靠性](docs/08-rocketmq-reliability.md) · [实时通信](docs/09-websocket.md) · [部署](docs/12-deployment-guide.md) · [面试问答](docs/13-interview-questions.md) · [开发进度](docs/14-development-progress.md)
+
+### 浏览器验收
+
+安装本机 Google Chrome，启动含演示数据的服务，在仓库根目录执行以下命令。脚本会注册测试学生，使用演示餐品和优惠券，在学生与商家窗口完成一次真实订单。
+
+```bash
+set -a
+. ./.env
+set +a
+npm --prefix frontend ci
+npm --prefix frontend run test:journey
+```
+
+Vite 开发服务可设置 `JOURNEY_WEB_URL=http://localhost:5173`。同步发券的 HTTP 和页面点击压测使用独立的新活动。[负载验证](perf/README.md) · [简历亮点与六个追问](docs/13-interview-questions.md)
